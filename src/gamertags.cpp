@@ -52,7 +52,9 @@ constexpr int    kMaxRiders = 128;
 // "MX06 <riders> <race ticks> <laps> <?>\n<track>\n", then each rider's bike and skins, number, name
 // and an empty line, then records: their length xor the one before's, the game's tick, a kind (1: riders'
 // states, 2: messages, ...) and that many bytes. A state is 44 bytes: the rider's place in the list, the
-// tick it was there, and where (x, y, z: 24 bits each, shares of the track's width), then how it's turned.
+// tick it was there, and where (x, y, z: 24 bits each, shares of the track's width), then how it's turned;
+// byte 41's low 3 bits its gear (0 the first, 7 neutral), bytes 42-43 its engine's revs (16 bits: the
+// limiter 24000 on a 450, 28000 on a 250F - steady at it, flat out).
 struct Where {
     unsigned tick;
     float    x, z;  // shares of the track's width
@@ -61,10 +63,16 @@ struct Fresh {  // a state as read (tilled dirt learns the track's way from them
     unsigned slot, tick;
     float    x, z;
 };
+struct EngineRec {  // (the speedometer's: Engine())
+    unsigned       tick;
+    unsigned short revs;
+    unsigned char  gear;  // as recorded: 0 the first, 7 neutral
+};
 struct Rider {
-    std::string       name, number, bike;  // (bike: the header's line - its model, then its skins)
-    std::deque<Where> path;  // by the tick it was there
-    std::deque<Where> held;  // by the tick it came in
+    std::string        name, number, bike;  // (bike: the header's line - its model, then its skins)
+    std::deque<Where>  path;    // by the tick it was there
+    std::deque<Where>  held;    // by the tick it came in
+    std::deque<EngineRec> engine;  // by the tick it was so (the last 3 s)
 };
 
 // Text the menu's font has: accents dropped, anything else left out.
@@ -235,6 +243,10 @@ private:
                 continue;
             const auto Share = [](const unsigned char* q) { return static_cast<float>((q[0] | q[1] << 8 | q[2] << 16) / 16777216.0); };
             path.push_back(Where{ t, Share(p + 5), Share(p + 11) });
+            std::deque<EngineRec>& engine = riders[slot].engine;
+            engine.push_back(EngineRec{ t, static_cast<unsigned short>(p[42] | p[43] << 8), static_cast<unsigned char>(p[41] & 7) });
+            while (engine.size() > 2 && engine.front().tick + static_cast<unsigned>(3 * kTicks) < t)
+                engine.pop_front();
             if (keepFresh && fresh.size() < (1u << 21))
                 fresh.push_back(Fresh{ slot, t, path.back().x, path.back().z });
             while (path.size() > 2 && path.front().tick + static_cast<unsigned>(kKeep * kTicks) < t)
@@ -296,6 +308,10 @@ struct Shared {
     std::atomic<int>    ownSlot{ -1 };         // you in the race read (-1: not in it, or not known)
     std::atomic<bool>   ownSure{ false };      // which rider you are is known (OwnSure)
     std::vector<std::array<float, 2>> down;    // riders down - crashed - in the race read: where (world x, z; under lock)
+    std::atomic<bool>   engineWant{ false };    // the speedometer wants the revs and gear (the file read for them)
+    std::vector<EngineState> engine;            // yours (watching: the followed rider's), the last 2 s (under lock)
+    std::string         engineBike;             // (its bike's model, under lock)
+    std::atomic<unsigned> engineVersion{ 0 };   // one more each time they're handed over afresh
 };
 // (Never freed: the thread may still be going as the game closes.)
 Shared& TheShared()
@@ -1052,7 +1068,7 @@ void Work()
     const double startedAt = Steady();
     unsigned raceSent = 0;  // (the recording the standings were last told of)
     unsigned trackTold = 0;  // (the recording whose track was last told)
-    while (s.on || s.feed || standings::Wanted()) {
+    while (s.on || s.feed || standings::Wanted() || s.engineWant) {
         const double now = Steady();
         const bool board = standings::Wanted();
         const replayfeed::Source source = replayfeed::Step(now, s.worldSize);
@@ -1106,7 +1122,7 @@ void Work()
                 m.Reset();
             }
             bool grew = false;
-            while (at < size && (s.on || s.feed || standings::Wanted()) && !m.recording.bad) {
+            while (at < size && (s.on || s.feed || standings::Wanted() || s.engineWant) && !m.recording.bad) {
                 const size_t got = file.Read(at, buffer.data(), static_cast<size_t>(std::min<unsigned long long>(buffer.size(), size - at)));
                 if (!got)
                     break;
@@ -1175,6 +1191,35 @@ void Work()
                 standings::Feed(raceSent, samples);
             }
             m.recording.fresh.clear();
+        }
+        // The speedometer: the revs and gear of the rider it shows - yours, or watching the one the camera
+        // follows - handed over when new ones came in.
+        {
+            static unsigned lastTick = ~0u;
+            static int lastSlot = -2;
+            const int slot = !s.engineWant || !live || !m.recording.Ready() ? -1 : s.watching ? standings::Watched() : m.OwnSlot();
+            const bool have = slot >= 0 && static_cast<size_t>(slot) < m.recording.riders.size() &&
+                              !m.recording.riders[static_cast<size_t>(slot)].engine.empty();
+            const unsigned newest = have ? m.recording.riders[static_cast<size_t>(slot)].engine.back().tick : 0u;
+            if (slot != lastSlot || (have && newest != lastTick)) {
+                std::vector<EngineState> out;
+                std::string bike;
+                if (have) {
+                    const Rider& r = m.recording.riders[static_cast<size_t>(slot)];
+                    for (const EngineRec& e : r.engine)
+                        if (e.tick + static_cast<unsigned>(2 * kTicks) >= newest)
+                            out.push_back(EngineState{ e.tick, static_cast<float>(e.revs), e.gear == 7 ? 0 : e.gear + 1 });
+                    bike = r.bike.substr(0, r.bike.find('|'));
+                }
+                {
+                    const std::lock_guard<std::mutex> hold(s.lock);
+                    s.engine.swap(out);
+                    s.engineBike = bike;
+                }
+                ++s.engineVersion;
+                lastSlot = slot;
+                lastTick = newest;
+            }
         }
         // Riders down (the racing flags' yellow): of the race read, those that were riding at speed (over ~6 m/s
         // in the 2.4 s before) and have all but stopped in the last 1.2 s - a crash, not a rider sat on the gate.
@@ -1261,7 +1306,7 @@ void Report() { TheShared().report = true; }
 static void KeepGoing()
 {
     Shared& s = TheShared();
-    if ((s.on || s.feed || standings::Wanted()) && !s.running) {
+    if ((s.on || s.feed || standings::Wanted() || s.engineWant) && !s.running) {
         s.running = true;
         std::thread(Work).detach();
     }
@@ -1304,6 +1349,25 @@ void FeedStandings(bool want)
     standings::Want(want);
     if (want)
         KeepGoing();
+}
+
+void FeedEngine(bool want)
+{
+    TheShared().engineWant = want;
+    if (want)
+        KeepGoing();
+}
+
+bool Engine(std::vector<EngineState>& out, std::string& bike, unsigned& version)
+{
+    Shared& s = TheShared();
+    if (s.engineVersion.load() == version)
+        return false;
+    const std::lock_guard<std::mutex> hold(s.lock);
+    version = s.engineVersion.load();
+    out = s.engine;
+    bike = s.engineBike;
+    return true;
 }
 
 void FeedPaths(bool want)

@@ -29,6 +29,19 @@ void FeedPaths(bool want);
 // the tags off. Once a frame.
 void FeedStandings(bool want);
 
+// The speedometer (overlay) wants the engine of the rider it shows: the file read for it while this is so,
+// even with the tags off. Once a frame.
+void FeedEngine(bool want);
+// That engine from the recording - yours, or watching, the rider the camera follows: its states of the last
+// 2 s (tick: the recording's, 128 a second; revs as recorded, the limiter ~24000 on a 450; gear 1.., 0
+// neutral) and its bike's model ("fc450(2017)"). True, all filled, when they've changed since the caller's
+// version (which is moved on); empty: none known (the game not recording, or nobody to show).
+struct EngineState {
+    unsigned tick;
+    float    revs;
+    int      gear;
+};
+bool Engine(std::vector<EngineState>& out, std::string& bike, unsigned& version);
 // The track of the race the game is recording now (its folder's name, as the recording has it): true,
 // name filled, when another than the caller's serial (which is moved on) has been told.
 bool RecordedTrack(std::string& name, unsigned& serial);

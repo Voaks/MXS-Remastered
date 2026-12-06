@@ -33,6 +33,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
+#include <map>
 #include <vector>
 
 #include "bike.h"
@@ -92,6 +94,7 @@ constexpr GLenum kCompileStatus           = 0x8B81;
 constexpr GLenum kLinkStatus              = 0x8B82;
 constexpr GLenum kCurrentProgram          = 0x8B8D;
 constexpr GLenum kTexture0                = 0x84C0;
+constexpr GLenum kTexture1                = 0x84C1;
 constexpr GLenum kActiveTexture           = 0x84E0;
 constexpr GLenum kVertexArrayBinding      = 0x85B5;
 constexpr GLenum kDrawFramebuffer         = 0x8CA9;
@@ -645,67 +648,76 @@ struct Font {
 Font  g_fonts[kFontCount];
 float g_atlasScale = 0;
 
-bool BuildAtlas(GLuint texture, float scale)
-{
-    std::vector<uint8_t> coverage(kAtlasSize * kAtlasSize, 0);
-
-    // Solid block for plain rectangles (sampled at its centre, away from the edges).
-    for (int y = 0; y < 8; ++y)
-        for (int x = 0; x < 8; ++x)
-            coverage[y * kAtlasSize + x] = 255;
-
-    // Anti-aliased disc: knobs, the toggle and rounded corners are cut from it.
-    const float radius = kDiscSize * 0.5f - 1.0f;
-    for (int y = 0; y < kDiscSize; ++y) {
-        for (int x = 0; x < kDiscSize; ++x) {
-            const float dx = x + 0.5f - kDiscSize * 0.5f, dy = y + 0.5f - kDiscSize * 0.5f;
-            const float alpha = Clamp(radius - std::sqrt(dx * dx + dy * dy) + 0.5f, 0.0f, 1.0f);
-            coverage[(kDiscY + y) * kAtlasSize + kDiscX + x] = static_cast<uint8_t>(alpha * 255.0f + 0.5f);
-        }
-    }
-
+// What each font is: its size at scale 1 (the em, in pixels), its weight and its face.
 #ifdef _WIN32
-    // Glyphs: each drawn white-on-black by GDI at kSuper times its size, then shrunk into the atlas
-    // (averaged), so they're smooth at any size. (Drawn at their own size, GDI turns smoothing off
-    // for Arial at the small sizes the menu uses - the font asks it to - and the text came out jagged.)
-    constexpr int kSuper = 4;
-    HDC dc = CreateCompatibleDC(nullptr);
-    if (!dc)
-        return false;
-    SetTextColor(dc, RGB(255, 255, 255));
-    SetBkMode(dc, TRANSPARENT);
+struct FontSpec { int pixels; int weight; const wchar_t* face; };
+const FontSpec kFontSpecs[kFontCount] = {
+    { 26, FW_BOLD,     L"Segoe UI" },  // kFontTitle
+    { 16, FW_NORMAL,   L"Segoe UI" },  // kFontBody
+    { 16, FW_BOLD,     L"Arial" },     // kFontValue
+    { 13, FW_SEMIBOLD, L"Segoe UI" },  // kFontSmall
+    { 28, FW_BOLD,     L"Arial" },     // kFontTab
+    { 22, FW_BOLD,     L"Arial" },     // kFontButton
+    { 17, FW_BOLD,     L"Arial" },     // kFontSection
+    { 18, FW_NORMAL,   L"Arial" },     // kFontLabel
+    { 30, FW_BOLD,     L"Consolas" },  // kFontTimer (the lap timer: every digit as wide, scaled to its panel)
+    { 26, FW_BOLD,     L"Oswald" },    // kFontBoard (the standings: a broadcast's tall condensed face, embedded)
+};
+#else
+// (The same faces from the system's fonts: fontconfig picks the file, Arial is Liberation Sans or the
+// like, Segoe UI the system's sans-serif.)
+struct FontSpec { int pixels; int weight; const char* face; };
+const FontSpec kFontSpecs[kFontCount] = {
+    { 26, 700, "Segoe UI" },  // kFontTitle
+    { 16, 400, "Segoe UI" },  // kFontBody
+    { 16, 700, "Arial" },     // kFontValue
+    { 13, 600, "Segoe UI" },  // kFontSmall
+    { 28, 700, "Arial" },     // kFontTab
+    { 22, 700, "Arial" },     // kFontButton
+    { 17, 700, "Arial" },     // kFontSection
+    { 18, 400, "Arial" },     // kFontLabel
+    { 30, 700, "monospace" }, // kFontTimer
+    { 26, 700, "Oswald" },    // kFontBoard (embedded: oswald_ttf.h)
+};
+#endif
 
-    struct FontSpec { int pixels; int weight; const wchar_t* face; };
-    const FontSpec specs[kFontCount] = {
-        { 26, FW_BOLD,     L"Segoe UI" },  // kFontTitle
-        { 16, FW_NORMAL,   L"Segoe UI" },  // kFontBody
-        { 16, FW_BOLD,     L"Arial" },     // kFontValue
-        { 13, FW_SEMIBOLD, L"Segoe UI" },  // kFontSmall
-        { 28, FW_BOLD,     L"Arial" },     // kFontTab
-        { 22, FW_BOLD,     L"Arial" },     // kFontButton
-        { 17, FW_BOLD,     L"Arial" },     // kFontSection
-        { 18, FW_NORMAL,   L"Arial" },     // kFontLabel
-        { 30, FW_BOLD,     L"Consolas" },  // kFontTimer (the lap timer: every digit as wide, scaled to its panel)
-        { 26, FW_BOLD,     L"Oswald" },    // kFontBoard (the standings: a broadcast's tall condensed face, embedded)
-    };
+// The panels' fonts again, much bigger (kBigFontScale times their size at scale 1, whatever the menu's
+// scale): text on a panel made big is drawn from these, sharp, instead of from the menu's glyphs
+// stretched (blurry). In a texture of their own (the atlas has no room left at bigger menu scales),
+// on texture unit 1: their glyphs' u are 2 on (kBigU), which the panel shader takes as that texture.
+constexpr float kBigFontScale = 3.2f;
+constexpr float kBigU = 2.0f;
+Font g_bigFonts[kFontCount];  // (lineHeight 0: none)
+bool g_bigUsed = false;       // the batch has some of them (DrawBatch binds their texture)
+bool HasBigFont(int f) { return f == kFontTimer || f == kFontSection || f == kFontBoard; }
+
+// Font f's glyphs (printable ASCII, the degree sign and the middle dot) drawn at em pixels, each at super
+// times its size and shrunk (averaged), into coverage (kAtlasSize wide) from row penY down, pad texels
+// round each: out gets where each went, penY ends under them. False if they'd go past row limit.
+bool BakeGlyphs(int f, float em, int super, int pad, std::vector<uint8_t>& coverage, int& penY, int limit, Font& out)
+{
+    const int kSuper = super;
+    int penX = 0, rowHeight = 0;
+    bool fits = true;
+#ifdef _WIN32
     // (Oswald comes with the mod - oswald_ttf.h - for this process only.)
     static const bool oswaldAdded = [] {
         DWORD faces = 0;
         return AddFontMemResourceEx(const_cast<unsigned char*>(kOswaldTtf), static_cast<DWORD>(sizeof kOswaldTtf), nullptr, &faces) != nullptr;
     }();
     (void)oswaldAdded;
-    const int pad = 2;
-    int penX = 0, penY = kGlyphTop, rowHeight = 0;
-    bool fits = true;
-
-    for (int f = 0; f < kFontCount && fits; ++f) {
-        HFONT font = CreateFontW(-static_cast<int>(std::lround(specs[f].pixels * scale * kSuper)), 0, 0, 0, specs[f].weight,
+    HDC dc = CreateCompatibleDC(nullptr);
+    if (!dc)
+        return false;
+    SetTextColor(dc, RGB(255, 255, 255));
+    SetBkMode(dc, TRANSPARENT);
+    {
+        HFONT font = CreateFontW(-static_cast<int>(std::lround(em * kSuper)), 0, 0, 0, kFontSpecs[f].weight,
                                  FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS,
-                                 ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_SWISS, specs[f].face);
+                                 ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_SWISS, kFontSpecs[f].face);
         HGDIOBJ previousFont = SelectObject(dc, font);
         TEXTMETRICW metrics = {};
         GetTextMetricsW(dc, &metrics);
-        Font& out = g_fonts[f];
         out = Font{};
         // Drawn this far down the scratch bitmap that the baseline falls on a texel's edge: the letters'
         // feet stay sharp (not smeared over two texels).
@@ -729,8 +741,8 @@ bool BuildAtlas(GLuint texture, float scale)
                 DeleteObject(bitmap);
             SelectObject(dc, previousFont);
             DeleteObject(font);
-            fits = false;
-            break;
+            DeleteDC(dc);
+            return false;
         }
         HGDIOBJ previousBitmap = SelectObject(dc, bitmap);
         const uint8_t* pixels = static_cast<const uint8_t*>(bits);
@@ -755,7 +767,7 @@ bool BuildAtlas(GLuint texture, float scale)
                 penY += rowHeight + pad;
                 rowHeight = 0;
             }
-            if (penY + cellHeight > kAtlasSize) {
+            if (penY + cellHeight > limit) {
                 fits = false;
                 break;
             }
@@ -788,9 +800,7 @@ bool BuildAtlas(GLuint texture, float scale)
             penX += cellWidth + pad;
             rowHeight = rowHeight > cellHeight ? rowHeight : cellHeight;
         }
-        penX = 0;
         penY += rowHeight + pad;
-        rowHeight = 0;
         SelectObject(dc, previousBitmap);
         DeleteObject(bitmap);
         SelectObject(dc, previousFont);
@@ -798,43 +808,20 @@ bool BuildAtlas(GLuint texture, float scale)
     }
     DeleteDC(dc);
 #else
-    // Glyphs: the same faces from the system's fonts (fontconfig picks the file: Arial is Liberation
-    // Sans or the like, Segoe UI the system's sans-serif), each drawn by stb_truetype at kSuper times
-    // its size and shrunk into the atlas the same way as on Windows, laid out the same.
-    constexpr int kSuper = 4;
-    struct FontSpec { int pixels; int weight; const char* face; };
-    const FontSpec specs[kFontCount] = {
-        { 26, 700, "Segoe UI" },  // kFontTitle
-        { 16, 400, "Segoe UI" },  // kFontBody
-        { 16, 700, "Arial" },     // kFontValue
-        { 13, 600, "Segoe UI" },  // kFontSmall
-        { 28, 700, "Arial" },     // kFontTab
-        { 22, 700, "Arial" },     // kFontButton
-        { 17, 700, "Arial" },     // kFontSection
-        { 18, 400, "Arial" },     // kFontLabel
-        { 30, 700, "monospace" }, // kFontTimer
-        { 26, 700, "Oswald" },    // kFontBoard (embedded: oswald_ttf.h)
-    };
     static const std::vector<unsigned char> oswald(kOswaldTtf, kOswaldTtf + sizeof kOswaldTtf);
-    const int pad = 2;
-    int penX = 0, penY = kGlyphTop, rowHeight = 0;
-    bool fits = true;
-
-    for (int f = 0; f < kFontCount && fits; ++f) {
-        const std::vector<unsigned char>& file = f == kFontBoard ? oswald : platform::FontFile(specs[f].face, specs[f].weight);
+    {
+        const std::vector<unsigned char>& file = f == kFontBoard ? oswald : platform::FontFile(kFontSpecs[f].face, kFontSpecs[f].weight);
         stbtt_fontinfo info;
         if (file.empty() || !stbtt_InitFont(&info, file.data(), stbtt_GetFontOffsetForIndex(file.data(), 0))) {
-            Log("overlay: no usable font for %s (install fontconfig and a TrueType sans-serif font)", specs[f].face);
-            fits = false;
-            break;
+            Log("overlay: no usable font for %s (install fontconfig and a TrueType sans-serif font)", kFontSpecs[f].face);
+            return false;
         }
         // (GDI's negative height is the em: the same here.)
-        const float k = stbtt_ScaleForMappingEmToPixels(&info, std::round(specs[f].pixels * scale * kSuper));
+        const float k = stbtt_ScaleForMappingEmToPixels(&info, std::round(em * kSuper));
         int ascent = 0, descent = 0, lineGap = 0;
         stbtt_GetFontVMetrics(&info, &ascent, &descent, &lineGap);
         const int tmAscent = static_cast<int>(std::lround(ascent * k));
         const int tmHeight = static_cast<int>(std::lround((ascent - descent) * k));
-        Font& out = g_fonts[f];
         out = Font{};
         const int lift = (kSuper - tmAscent % kSuper) % kSuper;
         const int cellHeight = (tmHeight + lift + kSuper - 1) / kSuper;
@@ -855,7 +842,7 @@ bool BuildAtlas(GLuint texture, float scale)
                 penY += rowHeight + pad;
                 rowHeight = 0;
             }
-            if (penY + cellHeight > kAtlasSize) {
+            if (penY + cellHeight > limit) {
                 fits = false;
                 break;
             }
@@ -903,11 +890,38 @@ bool BuildAtlas(GLuint texture, float scale)
             penX += cellWidth + pad;
             rowHeight = rowHeight > cellHeight ? rowHeight : cellHeight;
         }
-        penX = 0;
         penY += rowHeight + pad;
-        rowHeight = 0;
     }
 #endif
+    return fits;
+}
+
+bool BuildAtlas(GLuint texture, float scale)
+{
+    std::vector<uint8_t> coverage(kAtlasSize * kAtlasSize, 0);
+
+    // Solid block for plain rectangles (sampled at its centre, away from the edges).
+    for (int y = 0; y < 8; ++y)
+        for (int x = 0; x < 8; ++x)
+            coverage[y * kAtlasSize + x] = 255;
+
+    // Anti-aliased disc: knobs, the toggle and rounded corners are cut from it.
+    const float radius = kDiscSize * 0.5f - 1.0f;
+    for (int y = 0; y < kDiscSize; ++y) {
+        for (int x = 0; x < kDiscSize; ++x) {
+            const float dx = x + 0.5f - kDiscSize * 0.5f, dy = y + 0.5f - kDiscSize * 0.5f;
+            const float alpha = Clamp(radius - std::sqrt(dx * dx + dy * dy) + 0.5f, 0.0f, 1.0f);
+            coverage[(kDiscY + y) * kAtlasSize + kDiscX + x] = static_cast<uint8_t>(alpha * 255.0f + 0.5f);
+        }
+    }
+
+    // Glyphs: each drawn at 4 times its size and shrunk into the atlas (averaged), so they're smooth at
+    // any size. (Drawn at their own size, GDI turns smoothing off for Arial at the small sizes the menu
+    // uses - the font asks it to - and the text came out jagged.)
+    int penY = kGlyphTop;
+    bool fits = true;
+    for (int f = 0; f < kFontCount && fits; ++f)
+        fits = BakeGlyphs(f, kFontSpecs[f].pixels * scale, 4, 2, coverage, penY, kAtlasSize, g_fonts[f]);
     const int logoTop = penY + 2;  // (under the glyphs)
     if (!fits)
         return false;
@@ -1193,6 +1207,86 @@ bool BuildAtlas(GLuint texture, float scale)
     return true;
 }
 
+// The panels' big fonts (g_bigFonts) into texture, with its smaller copies: baked the first time only
+// (the same for every context), uploaded once a context.
+bool BuildBigFonts(GLuint texture)
+{
+    static bool baked = false, bakedOk = false;
+    static int bakedH = 0;
+    static std::vector<uint8_t> bakedCoverage;
+    static Font bakedFonts[kFontCount];
+    if (!baked) {
+        baked = true;
+        bakedCoverage.assign(static_cast<size_t>(kAtlasSize) * kAtlasSize, 0);
+        int rows = 0;
+        bakedOk = true;
+        for (int f = 0; f < kFontCount && bakedOk; ++f)
+            if (HasBigFont(f))  // (at 2 times: smooth enough that big)
+                bakedOk = BakeGlyphs(f, kFontSpecs[f].pixels * kBigFontScale, 2, 4, bakedCoverage, rows, kAtlasSize, bakedFonts[f]);
+        bakedH = 1;
+        while (bakedH < rows)
+            bakedH *= 2;
+        bakedCoverage.resize(static_cast<size_t>(bakedH) * kAtlasSize);
+        // (Their v were of a kAtlasSize-tall texture; u moved on to say which texture.)
+        const float kv = static_cast<float>(kAtlasSize) / bakedH;
+        for (int f = 0; f < kFontCount; ++f)
+            for (Glyph& g : bakedFonts[f].glyphs)
+                if (g.valid) {
+                    g.u0 += kBigU;
+                    g.u1 += kBigU;
+                    g.v0 *= kv;
+                    g.v1 *= kv;
+                }
+        Log("overlay: panels' big fonts %s (%d rows)", bakedOk ? "baked" : "could not be baked", rows);
+    }
+    if (!bakedOk)
+        return false;
+
+    GLint alignment = 4, rowLength = 0, unpackBuffer = 0, bound = 0;
+    g_gl.GetIntegerv(GL_UNPACK_ALIGNMENT, &alignment);
+    g_gl.GetIntegerv(GL_UNPACK_ROW_LENGTH, &rowLength);
+    g_gl.GetIntegerv(kPixelUnpackBufferBinding, &unpackBuffer);
+    g_gl.GetIntegerv(GL_TEXTURE_BINDING_2D, &bound);
+    g_gl.PixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    g_gl.PixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+    g_gl.BindBuffer(kPixelUnpackBuffer, 0);
+    g_gl.BindTexture(GL_TEXTURE_2D, texture);
+    g_gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    g_gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    g_gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, kClampToEdge);
+    g_gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, kClampToEdge);
+    // White, the coverage in alpha (as the atlas), and each smaller copy averaged from the one before.
+    int w = kAtlasSize, h = bakedH;
+    std::vector<uint8_t> level(static_cast<size_t>(w) * h * 4, 255), smaller;
+    for (size_t i = 0; i < bakedCoverage.size(); ++i)
+        level[i * 4 + 3] = bakedCoverage[i];
+    for (int mip = 0;; ++mip) {
+        g_gl.TexImage2D(GL_TEXTURE_2D, mip, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, level.data());
+        if (w == 1 && h == 1)
+            break;
+        const int hw = std::max(1, w / 2), hh = std::max(1, h / 2);
+        smaller.assign(static_cast<size_t>(hw) * hh * 4, 0);
+        for (int y = 0; y < hh; ++y)
+            for (int x = 0; x < hw; ++x)
+                for (int c = 0; c < 4; ++c) {
+                    const int x0 = std::min(2 * x, w - 1), x1 = std::min(2 * x + 1, w - 1);
+                    const int y0 = std::min(2 * y, h - 1), y1 = std::min(2 * y + 1, h - 1);
+                    const auto At = [&](int xx, int yy) { return static_cast<int>(level[(static_cast<size_t>(yy) * w + xx) * 4 + c]); };
+                    smaller[(static_cast<size_t>(y) * hw + x) * 4 + c] = static_cast<uint8_t>((At(x0, y0) + At(x1, y0) + At(x0, y1) + At(x1, y1) + 2) / 4);
+                }
+        level.swap(smaller);
+        w = hw;
+        h = hh;
+    }
+    g_gl.BindTexture(GL_TEXTURE_2D, static_cast<GLuint>(bound));
+    g_gl.BindBuffer(kPixelUnpackBuffer, unpackBuffer);
+    g_gl.PixelStorei(GL_UNPACK_ROW_LENGTH, rowLength);
+    g_gl.PixelStorei(GL_UNPACK_ALIGNMENT, alignment);
+    for (int f = 0; f < kFontCount; ++f)
+        g_bigFonts[f] = bakedFonts[f];
+    return true;
+}
+
 // ===========================================================================
 // GPU resources (per GL context)
 // ===========================================================================
@@ -1229,6 +1323,20 @@ const char* const kFragmentBody =
     "uniform sampler2D u_atlas;\n"
     "void main() { FRAG_COLOR = v_color * TEX(u_atlas, v_uv); }\n";  // (the atlas is white but for the logo)
 
+// The panels' and the menu's: as that, but where u is kBigU on, the big fonts' texture (both read
+// every time, the right one kept: the smaller copies are picked the same either way). With none of
+// them in the batch u_big is the atlas's unit too.
+const char* const kPanelFragmentBody =
+    "IN vec2 v_uv;\n"
+    "IN vec4 v_color;\n"
+    "uniform sampler2D u_atlas;\n"
+    "uniform sampler2D u_big;\n"
+    "void main() {\n"
+    "    vec4 a = TEX(u_atlas, v_uv);\n"
+    "    vec4 b = TEX(u_big, v_uv - vec2(2.0, 0.0));\n"
+    "    FRAG_COLOR = v_color * mix(a, b, step(1.5, v_uv.x));\n"
+    "}\n";
+
 // The same shader in the three GLSL dialects a game context might accept (core 3.2+, 3.0/3.1,
 // and 2.x compatibility); the first one that compiles wins.
 struct ShaderDialect {
@@ -1253,8 +1361,10 @@ struct GpuResources {
     HGLRC  context = nullptr;
     bool   failed  = false;
     GLuint program = 0, vao = 0, vbo = 0, texture = 0;
-    GLint  screenUniform = -1, atlasUniform = -1;
-    GLuint backdrop = 0;                 // the game's picture under the menu (Config::menuOpacity)
+    GLint  screenUniform = -1, atlasUniform = -1, bigUniform = -1;
+    GLuint bigTexture = 0;               // the panels' big fonts (BuildBigFonts)
+    bool   bigTried = false;
+    GLuint backdrop = 0;                // the game's picture under the menu (Config::menuOpacity)
     int    backdropW = 0, backdropH = 0;
     bool   tagsFailed = false;           // the gamer tags' own (EnsureTagResources)
     GLuint tagProgram = 0, tagVao = 0, tagVbo = 0;
@@ -1269,11 +1379,11 @@ bool Compiled(GLuint shader)
     return status != 0;
 }
 
-GLuint CompileProgram(const char* vertexBody = kVertexBody, const char* what = "ready")
+GLuint CompileProgram(const char* vertexBody = kVertexBody, const char* what = "ready", const char* fragmentBody = kFragmentBody)
 {
     for (const ShaderDialect& dialect : kDialects) {
         const char* vertexSource[] = { dialect.vertexHeader, vertexBody };
-        const char* fragmentSource[] = { dialect.fragmentHeader, kFragmentBody };
+        const char* fragmentSource[] = { dialect.fragmentHeader, fragmentBody };
         const GLuint vs = g_gl.CreateShader(kVertexShader);
         const GLuint fs = g_gl.CreateShader(kFragmentShader);
         g_gl.ShaderSource(vs, 2, vertexSource, nullptr);
@@ -1316,12 +1426,17 @@ bool EnsureResources(float scale)
         g_gpu = GpuResources{};
         g_gpu.context = context;
         g_atlasScale = 0;
+        for (Font& f : g_bigFonts)  // (their texture was the old context's)
+            f = Font{};
     }
     if (g_gpu.failed)
         return false;
 
     if (!g_gpu.program) {
-        g_gpu.program = CompileProgram();
+        // (Without the big fonts' texture where that won't compile: their text stretched, as before.)
+        g_gpu.program = CompileProgram(kVertexBody, "ready", kPanelFragmentBody);
+        if (!g_gpu.program)
+            g_gpu.program = CompileProgram();
         if (!g_gpu.program) {
             Log("overlay: could not compile the panel shader; settings panel disabled");
             g_gpu.failed = true;
@@ -1329,6 +1444,7 @@ bool EnsureResources(float scale)
         }
         g_gpu.screenUniform = g_gl.GetUniformLocation(g_gpu.program, "u_screen");
         g_gpu.atlasUniform  = g_gl.GetUniformLocation(g_gpu.program, "u_atlas");
+        g_gpu.bigUniform    = g_gl.GetUniformLocation(g_gpu.program, "u_big");
     }
     if (!g_gpu.vao) {
         g_gl.GenVertexArrays(1, &g_gpu.vao);
@@ -1348,6 +1464,15 @@ bool EnsureResources(float scale)
         Log("overlay: could not build the font atlas; settings panel disabled");
         g_gpu.failed = true;
         return false;
+    }
+    if (!g_gpu.bigTried) {
+        g_gpu.bigTried = true;
+        if (g_gpu.bigUniform >= 0 && g_gl.ActiveTexture) {
+            g_gl.GenTextures(1, &g_gpu.bigTexture);
+            if (!BuildBigFonts(g_gpu.bigTexture))
+                for (Font& f : g_bigFonts)
+                    f = Font{};
+        }
     }
     return true;
 }
@@ -2312,6 +2437,14 @@ const RowDef kRows[] = {
               "miss a gate don't count as a best (the G turns amber). Move the mouse over it: drag it to "
               "move it, drag its corner to resize it, and click the pin beside it to pin it where it is "
               "(click again to unpin)."),
+    Toggle(kTabGameplay, nullptr,          "Speedometer",               &Config::speedometer)
+        .Help("Your speed, the gear you're in and a row of shift lights for the revs, green to yellow to red. The "
+              "lights all flash red on the rev limiter. The revs and gear come from the replay the game records while you play - so the "
+              "game's Record Demo setting has to be on for them (the speed shows either way). Watching a race, "
+              "it shows the rider the camera follows. Move the mouse over it: drag it to move it, drag its "
+              "corner to resize it, the pin beside it pins it."),
+    Choice2(kTabGameplay, nullptr,         "Speed units",               &Config::speedoUnits, "MPH", "KM/H").Child()
+        .Help("The speedometer's speed in miles or kilometres an hour."),
     Toggle(kTabGameplay, nullptr,          "Standings",                 &Config::standings)
         .Help("The race's top ten, as on TV (Standings pages: everyone, 10 at a time): each rider's place, number, name and how many seconds behind the "
               "leader (at the last timing gate both have passed; a lapped rider shows the laps down), with the "
@@ -2827,6 +2960,7 @@ extern std::atomic<int> g_timerHot[4];      // (the lap timer's, below)
 extern std::atomic<int> g_standingsHot[4];  // (the standings', below)
 extern std::atomic<int> g_flagsHot[4];      // (the racing flags', below)
 extern std::atomic<int> g_popupsHot[4];     // (the standings popups', below)
+extern std::atomic<int> g_speedoHot[4];      // (the speedometer's, below)
 void SetTimerHot(float x, float y, float w, float h);
 std::atomic<int>  g_wheelDelta{ 0 };    // the mouse wheel while the menu is open (WHEEL_DELTA a notch)
 #ifdef _WIN32
@@ -2882,6 +3016,13 @@ LRESULT CALLBACK PanelWindowProc(HWND window, UINT message, WPARAM wParam, LPARA
         const int x = static_cast<short>(LOWORD(lParam)), y = static_cast<short>(HIWORD(lParam));
         if (x >= g_popupsHot[0].load() && y >= g_popupsHot[1].load() && x < g_popupsHot[0].load() + g_popupsHot[2].load() &&
             y < g_popupsHot[1].load() + g_popupsHot[3].load())
+            return 0;
+    }
+    if ((message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK) && !g_menuOpen.load(std::memory_order_relaxed) &&
+        g_speedoHot[2].load() > 0) {
+        const int x = static_cast<short>(LOWORD(lParam)), y = static_cast<short>(HIWORD(lParam));
+        if (x >= g_speedoHot[0].load() && y >= g_speedoHot[1].load() && x < g_speedoHot[0].load() + g_speedoHot[2].load() &&
+            y < g_speedoHot[1].load() + g_speedoHot[3].load())
             return 0;
     }
     if ((message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK) && !g_menuOpen.load(std::memory_order_relaxed) &&
@@ -3244,6 +3385,7 @@ bool WeatherRowHidden(const RowDef& def, const Config& cfg)
         return true;
     return (rainRow && cfg.weather != kWeatherRain) || (snowRow && cfg.weather != kWeatherSnow) ||
            (autumnRow && cfg.weather != kWeatherAutumn) || ((def.option == &Config::standingsSkin || def.flag == &Config::standingsPages || def.flag == &Config::standingsPopups) && !cfg.standings) ||
+           (def.option == &Config::speedoUnits && !cfg.speedometer) ||
            (lightsRow && !cfg.stadiumLights);
 }
 
@@ -5328,6 +5470,32 @@ void DrawBatch(int width, int height)
     g_gl.BindTexture(GL_TEXTURE_2D, g_gpu.texture);  // unit 0 (made active by SaveState)
     if (g_gl.BindSampler)
         g_gl.BindSampler(0, 0);
+    // The big fonts' texture on unit 1, the game's there put back after - only with some of them in the
+    // batch: otherwise u_big reads the atlas (unit 0) and unit 1 isn't touched.
+    const bool big = g_bigUsed && g_gpu.bigTexture && g_gpu.bigUniform >= 0;
+    g_bigUsed = false;
+    GLint unit1Texture = 0, unit1Sampler = 0;
+    if (g_gpu.bigUniform >= 0)
+        g_gl.Uniform1i(g_gpu.bigUniform, big ? 1 : 0);
+    if (big) {
+        g_gl.ActiveTexture(kTexture1);
+        g_gl.GetIntegerv(GL_TEXTURE_BINDING_2D, &unit1Texture);
+        g_gl.BindTexture(GL_TEXTURE_2D, g_gpu.bigTexture);
+        if (g_gl.BindSampler) {
+            g_gl.GetIntegerv(kSamplerBinding, &unit1Sampler);
+            g_gl.BindSampler(1, 0);
+        }
+        g_gl.ActiveTexture(kTexture0);
+    }
+    const auto PutBackUnit1 = [&] {
+        if (!big)
+            return;
+        g_gl.ActiveTexture(kTexture1);
+        g_gl.BindTexture(GL_TEXTURE_2D, static_cast<GLuint>(unit1Texture));
+        if (g_gl.BindSampler)
+            g_gl.BindSampler(1, static_cast<GLuint>(unit1Sampler));
+        g_gl.ActiveTexture(kTexture0);
+    };
 
     g_gl.BindVertexArray(g_gpu.vao);
     g_gl.BindBuffer(kArrayBuffer, g_gpu.vbo);
@@ -5388,6 +5556,7 @@ void DrawBatch(int width, int height)
         DrawRange(g_menuEnd, backdropAt);
         g_batch.resize(backdropAt);
     }
+    PutBackUnit1();
     g_menuBegin = g_menuEnd = 0;
 }
 
@@ -6038,7 +6207,7 @@ TimerLayout LayOutTimer(int width, int height)
     TimerLayout l;
     const float ui = Clamp(height / 1080.0f, 0.6f, 2.0f);
     l.u = ui * static_cast<float>(g_timerPlace.size);
-    l.w = std::round(236.0f * l.u);
+    l.w = std::round(252.0f * l.u);  // (its sides lean: kWidgetLean)
     l.h = std::round(82.0f * l.u);
     l.pin = std::round(std::fmax(14.0f * ui, 20.0f * l.u));
     // Kept on the screen (its pin too).
@@ -6050,13 +6219,37 @@ TimerLayout LayOutTimer(int width, int height)
     return l;
 }
 
+// The glyphs to draw font at k times its size from: its big copy (g_bigFonts) where the menu's would be
+// stretched, k then made the big one's.
+const Font& FontAt(FontId font, float& k)
+{
+    const Font& big = g_bigFonts[font];
+    if (k > 1.1f && big.lineHeight > 0 && g_fonts[font].lineHeight > 0) {
+        k *= g_fonts[font].lineHeight / big.lineHeight;
+        g_bigUsed = true;
+        return big;
+    }
+    return g_fonts[font];
+}
+
+// The width of text k times its size, as TextScaled / TextSlanted draw it.
+float TextWidthAt(FontId font, const char* text, float k)
+{
+    const Font& f = FontAt(font, k);
+    float width = 0;
+    for (const unsigned char* p = reinterpret_cast<const unsigned char*>(text); *p; ++p)
+        width += f.glyphs[*p].advance;
+    return width * k;
+}
+
 // Text drawn k times its size in the atlas (the panel is resized freely; the font isn't rebuilt).
 void TextScaled(FontId font, float x, float y, const char* text, uint32_t color, float k)
 {
     float pen = x;
     y = std::round(y);
+    const Font& f = FontAt(font, k);
     for (const unsigned char* p = reinterpret_cast<const unsigned char*>(text); *p; ++p) {
-        const Glyph& g = g_fonts[font].glyphs[*p];
+        const Glyph& g = f.glyphs[*p];
         if (g.valid && *p != ' ') {
             const float gx = std::round(pen + g.bearing * k);
             Quad(gx, y, gx + g.width * k, y + g.height * k, g.u0, g.v0, g.u1, g.v1, color);
@@ -6071,13 +6264,103 @@ void TextSlanted(FontId font, float x, float y, const char* text, uint32_t color
     float pen = x;
     y = std::round(y);
     const float mid = y + 0.5f * g_fonts[font].lineHeight * k;
+    const Font& f = FontAt(font, k);
     for (const unsigned char* p = reinterpret_cast<const unsigned char*>(text); *p; ++p) {
-        const Glyph& g = g_fonts[font].glyphs[*p];
+        const Glyph& g = f.glyphs[*p];
         if (g.valid && *p != ' ') {
             const float gx = pen + g.bearing * k;
             SlantedQuad(gx, y, gx + g.width * k, y + g.height * k, g.u0, g.v0, g.u1, g.v1, color, slant, mid);
         }
         pen += g.advance * k;
+    }
+}
+
+// ---- The lap timer's and the speedometer's look ---------------------------------------------------
+// A card leaning forward (its sides kWidgetLean right per pixel up, as the standings' popups' plates),
+// sharp-cornered, the menu's colour in a bar down its front edge; its text italic (kWidgetSlant) in the
+// standings' face, the numbers' digits all as wide (a changing time doesn't jiggle).
+constexpr float kWidgetLean = 0.25f, kWidgetSlant = 0.2f;
+
+// A parallelogram: its bottom edge from xb, w wide, its top lean x h further right; cTop at the top,
+// cBottom at the bottom; its slanted sides smoothed (a pixel's fringe fading out along each: drawn as
+// they are, they stepped).
+void LeanRect(float xb, float top, float w, float h, float lean, uint32_t cTop, uint32_t cBottom)
+{
+    if (w <= 0.0f || h <= 0.0f)
+        return;
+    const float uv = 4.0f / kAtlasSize;
+    const float k = lean * h, f = std::fmin(1.0f, w * 0.5f);
+    const uint32_t clearTop = cTop & 0x00FFFFFFu, clearBottom = cBottom & 0x00FFFFFFu;
+    const Vertex bl{ xb, top + h, uv, uv, cBottom }, br{ xb + w, top + h, uv, uv, cBottom };
+    const Vertex tr{ xb + w + k, top, uv, uv, cTop }, tl{ xb + k, top, uv, uv, cTop };
+    const Vertex blOut{ xb - f, top + h, uv, uv, clearBottom }, tlOut{ xb - f + k, top, uv, uv, clearTop };
+    const Vertex brOut{ xb + w + f, top + h, uv, uv, clearBottom }, trOut{ xb + w + f + k, top, uv, uv, clearTop };
+    g_batch.insert(g_batch.end(), { bl, br, tr, bl, tr, tl, blOut, bl, tl, blOut, tl, tlOut, br, brOut, trOut, br, trOut, tr });
+}
+
+// The widest digit's advance in f (the cell every digit gets).
+float DigitCell(const Font& f)
+{
+    float cell = 0;
+    for (int c = '0'; c <= '9'; ++c)
+        cell = std::fmax(cell, f.glyphs[c].advance);
+    return cell;
+}
+
+// Text px tall (its line), italic, its digits each in a cell as wide as the widest digit.
+float WidgetTextWidth(FontId font, const char* text, float px)
+{
+    float k = g_fonts[font].lineHeight > 0 ? px / g_fonts[font].lineHeight : 1.0f;
+    const Font& f = FontAt(font, k);
+    const float cell = DigitCell(f);
+    float width = 0;
+    for (const unsigned char* p = reinterpret_cast<const unsigned char*>(text); *p; ++p)
+        width += *p >= '0' && *p <= '9' ? cell : f.glyphs[*p].advance;
+    return width * k;
+}
+void WidgetText(FontId font, float x, float y, const char* text, uint32_t color, float px)
+{
+    float k = g_fonts[font].lineHeight > 0 ? px / g_fonts[font].lineHeight : 1.0f;
+    y = std::round(y);
+    const float mid = y + 0.5f * px;
+    const Font& f = FontAt(font, k);
+    const float cell = DigitCell(f);
+    float pen = x;
+    for (const unsigned char* p = reinterpret_cast<const unsigned char*>(text); *p; ++p) {
+        const Glyph& g = f.glyphs[*p];
+        const bool digit = *p >= '0' && *p <= '9';
+        const float advance = digit ? cell : g.advance;
+        if (g.valid && *p != ' ') {
+            const float gx = pen + ((advance - g.advance) * 0.5f + g.bearing) * k;
+            SlantedQuad(gx, y, gx + g.width * k, y + g.height * k, g.u0, g.v0, g.u1, g.v1, color, kWidgetSlant, mid);
+        }
+        pen += advance * k;
+    }
+}
+
+// The card l, at the unit u: its body (lighter at the top), the bar in the menu's colour down its front
+// edge and a streak of it along the bottom; while it can be moved (movable), an outline and the resizing
+// corner's lines (grip big, in its box's bottom right corner).
+void WidgetCard(const TimerLayout& l, float u, bool movable, float scale, float grip)
+{
+    const auto U = [u](float v) { return std::round(v * u); };
+    const float k = kWidgetLean * l.h, w = l.w - k, bar = U(7);
+    LeanRect(l.x, l.y, w, l.h, kWidgetLean, Rgba(30, 31, 38, 0.90f), Rgba(8, 9, 12, 0.90f));
+    LeanRect(l.x, l.y, bar, l.h, kWidgetLean, kAccentHot, kAccent);
+    const float streak = std::fmax(1.0f, U(2.5f));
+    GradientH(l.x + bar - kWidgetLean * streak, l.y + l.h - streak, std::round(w * 0.6f), streak, kAccent, kAccent & 0x00FFFFFFu);
+    if (!movable)
+        return;
+    const float t = std::fmax(1.0f, std::round(scale));
+    const uint32_t edge = Rgba(255, 255, 255, 0.30f);
+    Rect(l.x + k, l.y, w, t, edge);
+    Rect(l.x, l.y + l.h - t, w, t, edge);
+    LeanRect(l.x, l.y, t, l.h, kWidgetLean, edge, edge);
+    LeanRect(l.x + w - t, l.y, t, l.h, kWidgetLean, edge, edge);
+    const float gx = l.x + l.w, gy = l.y + l.h;
+    for (int i = 1; i <= 3; ++i) {
+        const float o = grip * (0.28f * i);
+        Segment(gx - o, gy - std::round(2 * t), gx - std::round(2 * t), gy - o, std::fmax(1.2f, t), Rgba(255, 255, 255, 0.5f));
     }
 }
 
@@ -6334,96 +6617,81 @@ void LapTimerFrame(HWND window, double now)
     const uint32_t text = Rgba(236, 236, 240, 1.0f);
     const uint32_t label = Rgba(140, 142, 150, 1.0f);
     const uint32_t blank = Rgba(110, 112, 120, 1.0f);
-    // (Text by the height of its line, in pixels; its width likewise.)
-    const auto Draw = [](FontId font, float x, float top, const char* str, uint32_t color, float px) {
-        const float k = g_fonts[font].lineHeight > 0 ? px / g_fonts[font].lineHeight : 1.0f;
-        TextScaled(font, x, top, str, color, k);
-    };
-    const auto Wide = [](FontId font, const char* str, float px) {
-        const float k = g_fonts[font].lineHeight > 0 ? px / g_fonts[font].lineHeight : 1.0f;
-        return TextWidth(font, str, 0) * k;
-    };
-    // The card, and its red edge.
-    RoundedRect(l.x, l.y, l.w, l.h, U(6), Rgba(12, 13, 17, 0.80f));
-    RoundedRect(l.x, l.y, U(4), l.h, U(2), kAccent);
-    if (hover && !g_timerPlace.pinned) {
-        // Movable: an outline, and the resizing corner's lines.
-        const float t = std::fmax(1.0f, std::round(scale));
-        const uint32_t edge = Rgba(255, 255, 255, 0.30f);
-        Rect(l.x, l.y, l.w, t, edge);
-        Rect(l.x, l.y + l.h - t, l.w, t, edge);
-        Rect(l.x, l.y, t, l.h, edge);
-        Rect(l.x + l.w - t, l.y, t, l.h, edge);
-        const float gx = l.x + l.w, gy = l.y + l.h;
-        for (int i = 1; i <= 3; ++i) {
-            const float o = grip * (0.28f * i);
-            Segment(gx - o, gy - std::round(2 * t), gx - std::round(2 * t), gy - o, std::fmax(1.2f, t), Rgba(255, 255, 255, 0.5f));
-        }
-    }
-    const float left = l.x + U(16), right = l.x + l.w - U(12);
-    const float smallPx = U(14), bigPx = U(32), tagPx = U(19);
+    // (Text by the height of its line, in pixels, italic; its width likewise.)
+    const auto Draw = [](float x, float top, const char* str, uint32_t color, float px) { WidgetText(kFontBoard, x, top, str, color, px); };
+    const auto Wide = [](const char* str, float px) { return WidgetTextWidth(kFontBoard, str, px); };
+    // The card (leaning forward), its front edge in the menu's colour.
+    WidgetCard(l, u, hover && !g_timerPlace.pinned, scale, grip);
+    // Where its leaning sides are at a height (text set in from them, following the lean).
+    const auto LeftAt = [&](float y) { return l.x + kWidgetLean * (l.y + l.h - y); };
+    const auto RightAt = [&](float y) { return l.x + l.w - kWidgetLean * (y - l.y); };
+    const float inset = U(18), insetRight = U(12);
+    const float smallPx = U(19), bigPx = U(40), tagPx = U(22);
     // Row 1: LAP 3 ... GATE 7/38 (GATE red; amber when this lap missed one).
-    const float row1 = l.y + U(8);
+    const float row1 = l.y + U(5);
+    const float left1 = LeftAt(row1 + smallPx * 0.5f) + inset, right1 = RightAt(row1 + smallPx * 0.5f) - insetRight;
     const uint32_t amber = Rgba(255, 176, 64, 1.0f);
-    Draw(kFontSection, left, row1, "LAP", label, smallPx);
-    Draw(kFontSection, left + Wide(kFontSection, "LAP ", smallPx), row1, lapNumber, d.lap > 0 ? text : blank, smallPx);
+    Draw(left1, row1, "LAP", label, smallPx);
+    Draw(left1 + Wide("LAP ", smallPx), row1, lapNumber, d.lap > 0 ? text : blank, smallPx);
     // Your place in the race (as the standings count it), after the lap: P15.
     {
         int place = 0, of = 0;
         if (standings::OwnPlace(place, of)) {
             char where[8];
             snprintf(where, sizeof where, "P%d", place);
-            const float px = left + Wide(kFontSection, "LAP ", smallPx) + Wide(kFontSection, lapNumber, smallPx) + U(14);
-            Draw(kFontSection, px, row1, where, place <= 3 ? Rgba(255, 196, 64, 1.0f) : text, smallPx);
+            const float px = left1 + Wide("LAP ", smallPx) + Wide(lapNumber, smallPx) + U(14);
+            Draw(px, row1, where, place <= 3 ? Rgba(255, 196, 64, 1.0f) : text, smallPx);
         }
     }
     {
-        const float gw = Wide(kFontSection, gate, smallPx), gx = right - gw;
+        const float gw = Wide(gate, smallPx), gx = right1 - gw;
         const uint32_t gColor = d.lap > 0 && !d.valid ? amber : kAccentHot;
-        Draw(kFontSection, gx - Wide(kFontSection, "GATE ", smallPx), row1, "GATE", gColor, smallPx);
-        Draw(kFontSection, gx, row1, gate, d.lap > 0 ? text : blank, smallPx);
+        Draw(gx - Wide("GATE ", smallPx), row1, "GATE", gColor, smallPx);
+        Draw(gx, row1, gate, d.lap > 0 ? text : blank, smallPx);
     }
     // Row 2: this lap's time, bigPx (gold for a moment when one ends; grey if it missed a gate), and
-    // the live gap in a tagPx (green ahead, red behind). A lap that ended over the finish line with a
-    // gate missed: INVALID LAP TIME in amber for that moment, instead.
-    const float row2 = l.y + U(25);
+    // the live gap in a leaning tag (green ahead, red behind). A lap that ended over the finish line with
+    // a gate missed: INVALID LAP TIME in amber for that moment, instead.
+    const float row2 = l.y + U(22);
+    const float mid2 = row2 + bigPx * 0.5f;
+    const float left2 = LeftAt(mid2) + inset, right2 = RightAt(mid2) - insetRight;
     if (d.finished && !d.valid) {
-        Draw(kFontSection, left, std::round(row2 + (bigPx - tagPx) * 0.5f), "INVALID LAP TIME", amber, tagPx);
+        Draw(left2, std::round(row2 + (bigPx - tagPx * 1.2f) * 0.5f), "INVALID LAP TIME", amber, tagPx * 1.2f);
     } else {
         uint32_t curColor = d.current < 0 ? blank : text;
         if (d.finished)
             curColor = Rgba(255, 210, 90, 1.0f);
         else if (!d.valid)
             curColor = label;
-        Draw(kFontTimer, left, row2, cur, curColor, bigPx);
+        Draw(left2, row2, cur, curColor, bigPx);
         const bool pausedTag = d.paused && d.lap > 0 && !d.finished;
-        const FontId tagFont = pausedTag ? kFontSection : kFontTimer;  // (a word: the labels' letters)
-        const float tw = Wide(tagFont, gap, tagPx), pad = U(7);
-        const float bw = tw + 2 * pad, bh = std::round(tagPx * 1.15f);
-        const float bx = right - bw, by = std::round(row2 + (bigPx - bh) * 0.5f);
-        uint32_t back = Rgba(255, 255, 255, 0.07f), fore = blank;
+        const float tw = Wide(gap, tagPx), pad = U(8);
+        const float bh = std::round(tagPx * 0.95f), bw = tw + 2 * pad;
+        const float by = std::round(mid2 - bh * 0.5f), bx = std::round(right2 - bw + kWidgetLean * bh * 0.5f);
+        uint32_t back = Rgba(255, 255, 255, 0.08f), fore = blank;
         if (pausedTag) {
             fore = text;
         } else if (d.haveGap && d.gap < 0) {
-            back = Rgba(60, 200, 110, 0.22f);
-            fore = Rgba(110, 230, 150, 1.0f);
+            back = Rgba(60, 200, 110, 0.28f);
+            fore = Rgba(120, 240, 160, 1.0f);
         } else if (d.haveGap && d.gap > 0) {
-            back = Rgba(230, 60, 60, 0.22f);
-            fore = Rgba(250, 120, 120, 1.0f);
+            back = Rgba(230, 60, 60, 0.28f);
+            fore = Rgba(255, 130, 130, 1.0f);
         } else if (d.haveGap) {
             fore = text;
         }
-        RoundedRect(bx, by, bw, bh, U(4), back);
-        Draw(tagFont, bx + pad, std::round(by + (bh - tagPx) * 0.5f), gap, fore, tagPx);
+        LeanRect(bx - kWidgetLean * bh * 0.5f, by, bw, bh, kWidgetLean, back, back);
+        Draw(bx + pad, std::round(mid2 - tagPx * 0.5f), gap, fore, tagPx);
     }
     // Row 3: PACE 1:01.80 ... BEST 1:01.26.
-    const float row3 = l.y + U(62);
-    Draw(kFontSection, left, row3, "PACE", label, smallPx);
-    Draw(kFontTimer, left + Wide(kFontSection, "PACE ", smallPx) + U(3), row3, pace, d.predicted < 0 ? blank : text, smallPx);
+    const float row3 = l.y + U(57);
+    const float left3 = LeftAt(row3 + smallPx * 0.5f) + inset, right3 = RightAt(row3 + smallPx * 0.5f) - insetRight;
+    Draw(left3, row3, "PACE", label, smallPx);
+    Draw(left3 + Wide("PACE ", smallPx), row3, pace, d.predicted < 0 ? blank : text, smallPx);
     {
-        const float bw = Wide(kFontTimer, best, smallPx), bx = right - bw;
-        Draw(kFontSection, bx - Wide(kFontSection, "BEST ", smallPx) - U(3), row3, "BEST", label, smallPx);
-        Draw(kFontTimer, bx, row3, best, d.best < 0 ? blank : text, smallPx);
+        const float bw = Wide(best, smallPx), bx = right3 - bw;
+        Draw(bx - Wide("BEST ", smallPx), row3, "BEST", label, smallPx);
+        Draw(bx, row3, best, d.best < 0 ? blank : text, smallPx);
     }
     // The pin, while the mouse is over it (or it's being dragged).
     if (hover) {
@@ -6431,6 +6699,337 @@ void LapTimerFrame(HWND window, double now)
         const bool pinHot = Inside(l.pinX, l.pinY, l.pin, l.pin);
         const uint32_t pinColor = g_timerPlace.pinned ? Rgba(255, 196, 64, 1.0f) : (pinHot ? Rgba(255, 255, 255, 1.0f) : Rgba(200, 202, 210, 1.0f));
         PinIcon(l.pinX, l.pinY, l.pin, g_timerPlace.pinned, pinColor);
+    }
+    DrawBatch(width, height);
+    RestoreState(saved);
+}
+
+// ---- The speedometer (Config::speedometer) -------------------------------------------------------
+// A card in the lap timer's look, in the menu's colours:
+//     GEAR  |   MPH
+//      3    |    39
+//     [|||||||||||.........]     the revs, lit in the menu's colour; flashing red on the rev limiter
+// The speed is your rider's as it moves (postfx::RiderSpeed); the revs and gear the game's recording's
+// (gamertags::Engine) - written about every 0.125 s, so played back a moment behind on a clock of their
+// own, smoothly. Watching a race: the followed rider's. Moved, resized and pinned as the lap timer is.
+LapTimerPlace    g_speedoPlace;
+bool             g_speedoPlaceLoaded = false;
+TimerDrag        g_speedoDrag;
+KeyState         g_speedoMouse;
+std::atomic<int> g_speedoHot[4] = { 0, 0, 0, 0 };
+
+struct SpeedoEngine {
+    std::vector<gamertags::EngineState> states;
+    std::string bike;
+    unsigned    version = 0;
+    double      gotAt = -1e9;   // when new states last came in
+    std::deque<std::pair<double, double>> behind;  // (when, how far the newest state was behind the clock, ticks): the last 3 s
+    double      play = -1;      // the recording's tick shown
+    double      frameAt = -1;
+    unsigned    seenTick = 0;   // (the states looked at for the limiter so far)
+    // The rev limiter, learnt: where the revs sit flat (six states or more within 0.4%), twice or more.
+    std::string limiterBike;
+    std::map<int, int> flats;   // revs / 100 -> how often they sat flat there
+    double      runFrom = 0;
+    int         runLength = 0;
+    double      limiter = 0;
+    float       speed = 0;      // shown (eased)
+};
+SpeedoEngine g_speedo;
+
+// The revs' top before a bike's own is seen: a 450's 24000, the rest 28000 (a 250F's).
+double DefaultLimiter(const std::string& bike)
+{
+    return bike.find("450") != std::string::npos ? 24000.0 : 28000.0;
+}
+
+void SpeedoLearn(double revs)
+{
+    SpeedoEngine& e = g_speedo;
+    if (e.runLength > 0 && std::fabs(revs - e.runFrom) <= 0.004 * e.runFrom) {
+        ++e.runLength;
+        return;
+    }
+    if (e.runLength >= 6 && e.runFrom > 8000.0) {
+        const int at = static_cast<int>(std::lround(e.runFrom / 100.0));
+        int& n = e.flats[at];
+        ++n;
+        // (The highest place it sat flat twice: the limiter - a cruise at even revs is never so exact again.)
+        if (n >= 2 && at * 100.0 > e.limiter * 0.99 - 1.0) {
+            if (std::fabs(at * 100.0 - e.limiter) > 150.0)
+                Log("speedometer: the rev limiter of %s learnt at %d (it sat there %d times)", e.limiterBike.c_str(), at * 100, n);
+            e.limiter = at * 100.0;
+        }
+    }
+    e.runFrom = revs;
+    e.runLength = 1;
+}
+
+// The revs (as recorded) and gear (0 neutral, -1 not known) to show now; false: none known.
+bool SpeedoEngineNow(double now, double& revs, int& gear)
+{
+    SpeedoEngine& e = g_speedo;
+    std::vector<gamertags::EngineState> fresh;
+    std::string bike;
+    const double tickNow = now * 128.0;
+    if (gamertags::Engine(fresh, bike, e.version)) {
+        if (!fresh.empty()) {
+            e.gotAt = now;
+            e.behind.emplace_back(now, tickNow - fresh.back().tick);
+        }
+        if (bike != e.limiterBike) {
+            e.limiterBike = bike;
+            e.flats.clear();
+            e.runLength = 0;
+            e.limiter = DefaultLimiter(bike);
+            e.play = -1;
+        }
+        for (const gamertags::EngineState& s : fresh)
+            if (s.tick > e.seenTick || e.seenTick > s.tick + 1280u) {
+                e.seenTick = s.tick;
+                SpeedoLearn(s.revs);
+            }
+        e.states.swap(fresh);
+    }
+    while (!e.behind.empty() && now - e.behind.front().first > 3.0)
+        e.behind.pop_front();
+    const double dt = e.frameAt < 0 ? 0.0 : Clamp(now - e.frameAt, 0.0, 0.1);
+    e.frameAt = now;
+    if (e.states.empty() || now - e.gotAt > 3.0 || e.behind.empty())
+        return false;
+    // The clock: as far behind as the file has been at least, lately, and a little more - steady, while the
+    // states come in bunches. (Eased to it; past what's there, held at the newest.)
+    double least = 1e18;
+    for (const auto& b : e.behind)
+        least = std::min(least, b.second);
+    const double target = tickNow - least - 0.04 * 128.0;
+    if (e.play < 0 || std::fabs(target - e.play) > 96.0)
+        e.play = target;
+    else
+        e.play += dt * 128.0 + (target - e.play - dt * 128.0) * std::min(1.0, dt * 3.0);
+    const double at = Clamp(e.play, static_cast<double>(e.states.front().tick), static_cast<double>(e.states.back().tick));
+    size_t k = 0;
+    while (k + 1 < e.states.size() && e.states[k + 1].tick <= at)
+        ++k;
+    const gamertags::EngineState& a = e.states[k];
+    const gamertags::EngineState& b = e.states[std::min(k + 1, e.states.size() - 1)];
+    const double f = b.tick > a.tick ? Clamp((at - a.tick) / static_cast<double>(b.tick - a.tick), 0.0, 1.0) : 0.0;
+    revs = a.revs + (b.revs - a.revs) * f;
+    gear = a.gear;
+    return true;
+}
+
+TimerLayout LayOutSpeedo(int width, int height)
+{
+    TimerLayout l;
+    const float ui = Clamp(height / 1080.0f, 0.6f, 2.0f);
+    l.u = ui * static_cast<float>(g_speedoPlace.size);
+    l.w = std::round(212.0f * l.u);  // (its sides lean: kWidgetLean)
+    l.h = std::round(92.0f * l.u);
+    l.pin = std::round(std::fmax(14.0f * ui, 20.0f * l.u));
+    const float maxX = std::fmax(0.0f, width - l.w - l.pin - 4.0f * ui), maxY = std::fmax(0.0f, height - l.h);
+    l.x = std::round(Clamp(static_cast<float>(g_speedoPlace.x) * width, 0.0f, maxX));
+    l.y = std::round(Clamp(static_cast<float>(g_speedoPlace.y) * height, 0.0f, maxY));
+    l.pinX = l.x + l.w + std::round(4.0f * ui);
+    l.pinY = l.y;
+    return l;
+}
+
+void SpeedometerFrame(HWND window, double now)
+{
+    const Config& cfg = GetConfig();
+    gamertags::FeedEngine(cfg.speedometer);
+    const auto NotHot = [] {
+        for (auto& v : g_speedoHot)
+            v = 0;
+    };
+    static double hiddenSince = -1.0;
+    const bool hide = !SceneOnScreen() || GameMenuPageShown();
+    if (!hide)
+        hiddenSince = -1.0;
+    else if (hiddenSince < 0.0)
+        hiddenSince = now;
+    if (!cfg.speedometer || (hide && now - hiddenSince >= 0.25)) {
+        NotHot();
+        g_speedoDrag = TimerDrag{};
+        return;
+    }
+    RECT client;
+    if (!GetClientRect(window, &client) || client.right <= 0 || client.bottom <= 0)
+        return;
+    const int width = client.right, height = client.bottom;
+    const float scale = std::round(Clamp(std::fmin(height / 1080.0f, width / 1440.0f), 0.6f, 2.0f) * 20.0f) / 20.0f;  // (as the menu's)
+    if (!g_speedoPlaceLoaded) {
+        g_speedoPlace = ReadSpeedometerPlace();
+        g_speedoPlaceLoaded = true;
+    }
+    SubclassWindow(window);
+    SavedState saved;
+    SaveState(saved);
+    if (!EnsureResources(scale)) {
+        RestoreState(saved);
+        return;
+    }
+    // The mouse: dragging, resizing, the pin (as the lap timer's).
+    TimerLayout l = LayOutSpeedo(width, height);
+    float mx = -1, my = -1;
+    const bool cursor = GameHasFocus() && GameCursorPos(mx, my) && mx >= 0 && my >= 0 && mx < width && my < height;
+    const bool wasDown = g_speedoMouse.down;
+    PollKey(g_speedoMouse, VK_LBUTTON, false, now);
+    const bool down = g_speedoMouse.down, pressed = down && !wasDown, released = !down && wasDown;
+    const auto Inside = [&](float x, float y, float w, float h) { return cursor && mx >= x && mx < x + w && my >= y && my < y + h; };
+    const float grip = std::round(0.8f * l.pin);
+    if (pressed && Inside(l.pinX, l.pinY, l.pin, l.pin)) {
+        g_speedoPlace.pinned = !g_speedoPlace.pinned;
+        WriteSpeedometerPlace(g_speedoPlace);
+        Log("speedometer: %s", g_speedoPlace.pinned ? "pinned" : "unpinned");
+    } else if (pressed && !g_speedoPlace.pinned && Inside(l.x + l.w - grip, l.y + l.h - grip, grip, grip)) {
+        g_speedoDrag.resizing = true;
+        g_speedoDrag.grabFromLeft = std::fmax(8.0f, mx - l.x);
+        g_speedoDrag.startSize = static_cast<float>(g_speedoPlace.size);
+    } else if (pressed && !g_speedoPlace.pinned && Inside(l.x, l.y, l.w, l.h)) {
+        g_speedoDrag.dragging = true;
+        g_speedoDrag.grabX = mx - l.x;
+        g_speedoDrag.grabY = my - l.y;
+    }
+    if (down && cursor && g_speedoDrag.dragging) {
+        g_speedoPlace.x = Clamp((mx - g_speedoDrag.grabX) / width, 0.0f, 1.0f);
+        g_speedoPlace.y = Clamp((my - g_speedoDrag.grabY) / height, 0.0f, 1.0f);
+    } else if (down && cursor && g_speedoDrag.resizing) {
+        g_speedoPlace.size = Clamp(g_speedoDrag.startSize * std::fmax(8.0f, mx - l.x) / g_speedoDrag.grabFromLeft, 0.4f, 4.0f);
+    }
+    if (released || !down) {
+        if (g_speedoDrag.dragging || g_speedoDrag.resizing)
+            WriteSpeedometerPlace(g_speedoPlace);
+        g_speedoDrag = TimerDrag{};
+    }
+    l = LayOutSpeedo(width, height);
+    const bool busy = g_speedoDrag.dragging || g_speedoDrag.resizing;
+    const bool hover = busy || Inside(l.x, l.y, l.w, l.h) || Inside(l.pinX, l.pinY, l.pin, l.pin);
+    g_speedoHot[0] = static_cast<int>(g_speedoPlace.pinned ? l.pinX : l.x);
+    g_speedoHot[1] = static_cast<int>(g_speedoPlace.pinned ? l.pinY : l.y);
+    g_speedoHot[2] = static_cast<int>(g_speedoPlace.pinned ? (hover ? l.pin : 0) : l.pinX + l.pin - l.x);
+    g_speedoHot[3] = static_cast<int>(g_speedoPlace.pinned ? l.pin : l.h);
+
+    // What it says: the speed (eased a touch: your rider's movement, frame to frame), the gear, the revs.
+    double mps = 0;
+    const bool haveSpeed = postfx::RiderSpeed(mps);
+    double revs = 0;
+    int gear = -1;
+    const bool haveEngine = SpeedoEngineNow(now, revs, gear);
+    double limiter = g_speedo.limiter > 0 ? g_speedo.limiter : 24000.0;
+    // (For tests: MXCAM_TEST_SPEEDO=speed m/s,gear,revs as a share of the limiter.)
+    static const std::string test = [] {
+        char text[48] = "";
+        return GetEnvironmentVariableA("MXCAM_TEST_SPEEDO", text, sizeof text) > 0 ? std::string(text) : std::string();
+    }();
+    bool engineShown = haveEngine;
+    if (!test.empty()) {
+        double share = 0;
+        char* next = nullptr;
+        mps = std::strtod(test.c_str(), &next);
+        if (next && *next == ',')
+            gear = static_cast<int>(std::strtol(next + 1, &next, 10));
+        if (next && *next == ',')
+            share = std::strtod(next + 1, nullptr);
+        limiter = 24000.0;
+        revs = share * limiter;
+        engineShown = true;
+        g_speedo.speed = static_cast<float>(mps);
+    }
+    {
+        static double easedAt = -1;
+        const double dt = easedAt < 0 ? 0.0 : Clamp(now - easedAt, 0.0, 0.1);
+        easedAt = now;
+        const double target = haveSpeed || !test.empty() ? mps : 0.0;
+        g_speedo.speed += static_cast<float>((target - g_speedo.speed) * std::min(1.0, dt * 12.0));
+    }
+    const double shown = g_speedo.speed * (cfg.speedoUnits == 1 ? 3.6 : 2.236936);
+    char speedText[8], gearText[4];
+    snprintf(speedText, sizeof speedText, "%d", static_cast<int>(std::lround(std::max(0.0, shown))));
+    if (!engineShown || gear < 0)
+        snprintf(gearText, sizeof gearText, "-");
+    else if (gear == 0)
+        snprintf(gearText, sizeof gearText, "N");
+    else
+        snprintf(gearText, sizeof gearText, "%d", gear);
+
+    g_batch.clear();
+    g_keepRanges.clear();
+    g_clips.clear();
+    const float u = l.u;
+    const auto U = [u](float v) { return std::round(v * u); };
+    const uint32_t text = Rgba(236, 236, 240, 1.0f), label = Rgba(140, 142, 150, 1.0f), blank = Rgba(110, 112, 120, 1.0f);
+    const auto Draw = [](float x, float top, const char* str, uint32_t color, float px) { WidgetText(kFontBoard, x, top, str, color, px); };
+    const auto Wide = [](const char* str, float px) { return WidgetTextWidth(kFontBoard, str, px); };
+    // The card (leaning forward, as the lap timer's), its front edge in the menu's colour.
+    WidgetCard(l, u, hover && !g_speedoPlace.pinned, scale, grip);
+    const auto LeftAt = [&](float y) { return l.x + kWidgetLean * (l.y + l.h - y); };
+    const auto RightAt = [&](float y) { return l.x + l.w - kWidgetLean * (y - l.y); };
+    const float inset = U(16), insetRight = U(13);
+    const float smallPx = U(18), bigPx = U(54);
+    // On the rev limiter: the gear red (steady), the shift lights all flashing red.
+    const bool limit = engineShown && revs >= limiter * 0.985;
+    const uint32_t limitRed = Rgba(255, 36, 36, 1.0f);
+    // The gear, GEAR over it, at the left (a column leaning with the card); the units over the speed, big,
+    // at the right.
+    {
+        const float colTop = l.y + U(8), colBottom = colTop + U(56), colW = U(50);
+        const float xb = LeftAt(colBottom) + inset;
+        const auto MidAt = [&](float y) { return xb + kWidgetLean * (colBottom - y) + colW * 0.5f; };
+        // (As big as the units and the speed, on their lines.)
+        const float labelY = l.y + U(5), gearY = l.y + U(13);
+        Draw(std::round(MidAt(labelY + smallPx * 0.5f) - Wide("GEAR", smallPx) * 0.5f), labelY, "GEAR", label, smallPx);
+        Draw(std::round(MidAt(gearY + bigPx * 0.5f) - Wide(gearText, bigPx) * 0.5f), gearY, gearText,
+             !(engineShown && gear >= 0) ? blank : limit ? limitRed : text, bigPx);
+    }
+    {
+        const char* units = cfg.speedoUnits == 1 ? "KM/H" : "MPH";
+        const float unitsY = l.y + U(5), speedY = l.y + U(13);
+        const float r1 = RightAt(unitsY + smallPx * 0.5f) - insetRight, r2 = RightAt(speedY + bigPx * 0.5f) - insetRight;
+        Draw(std::round(r1 - Wide(units, smallPx)), unitsY, units, kAccentHot, smallPx);
+        Draw(std::round(r2 - Wide(speedText, bigPx)), speedY, speedText, haveSpeed || !test.empty() ? text : blank, bigPx);
+    }
+    // The revs: a row of leaning shift lights lit as far as they go, green to yellow to red along the row
+    // (their own colours, not the menu's); all of them flashing red, fast, on the limiter. (The last lit
+    // one lit as far as its share.)
+    {
+        const auto ShiftLight = [](float t) {
+            const auto Mix = [](int a, int b, float s) { return static_cast<int>(std::lround(a + (b - a) * s)); };
+            if (t < 0.5f) {  // green to yellow
+                const float s = t / 0.5f;
+                return Rgba(Mix(40, 255, s), Mix(214, 210, s), Mix(72, 40, s), 1.0f);
+            }
+            const float s = (t - 0.5f) / 0.5f;  // yellow to red
+            return Rgba(255, Mix(210, 34, s), Mix(40, 34, s), 1.0f);
+        };
+        constexpr int kBlocks = 18;
+        const float barH = U(10), barY = l.y + l.h - U(8) - barH, gap = std::fmax(1.0f, U(3));
+        const float left = LeftAt(barY + barH) + inset, right = RightAt(barY + barH) - insetRight - kWidgetLean * barH;
+        const float blockW = (right - left - gap * (kBlocks - 1)) / kBlocks;
+        const double share = engineShown ? Clamp(revs / limiter, 0.0, 1.0) : 0.0;
+        const bool flashOn = std::fmod(now * 14.0, 1.0) < 0.5;  // (7 times a second)
+        const uint32_t unlit = Rgba(255, 255, 255, 0.10f);
+        for (int i = 0; i < kBlocks; ++i) {
+            const float bx = left + i * (blockW + gap);
+            const float lit = static_cast<float>(Clamp(share * kBlocks - i, 0.0, 1.0));
+            LeanRect(bx, barY, blockW, barH, kWidgetLean, unlit, unlit);
+            if (lit <= 0.0f)
+                continue;
+            uint32_t color;
+            if (limit)
+                color = flashOn ? limitRed : Rgba(255, 36, 36, 0.18f);
+            else
+                color = ShiftLight(static_cast<float>(i) / (kBlocks - 1));
+            color = (color & 0x00FFFFFFu) | static_cast<uint32_t>(((color >> 24) & 0xFF) * lit + 0.5f) << 24;
+            LeanRect(bx, barY, blockW, barH, kWidgetLean, color, color);
+        }
+    }
+    if (hover) {
+        RoundedRect(l.pinX, l.pinY, l.pin, l.pin, std::round(0.2f * l.pin), Rgba(10, 12, 16, 0.72f));
+        const bool pinHot = Inside(l.pinX, l.pinY, l.pin, l.pin);
+        const uint32_t pinColor = g_speedoPlace.pinned ? Rgba(255, 196, 64, 1.0f) : (pinHot ? Rgba(255, 255, 255, 1.0f) : Rgba(200, 202, 210, 1.0f));
+        PinIcon(l.pinX, l.pinY, l.pin, g_speedoPlace.pinned, pinColor);
     }
     DrawBatch(width, height);
     RestoreState(saved);
@@ -6637,14 +7236,14 @@ void RacingFlagsFrame(HWND window, double now)
             if (g_flagsPlacing) {
                 const char* hint = "Drag the flags where you want them, then click the pin";
                 const float hk = g_fonts[kFontSection].lineHeight > 0 ? std::round(15.0f * ui) / g_fonts[kFontSection].lineHeight : 1.0f;
-                const float hw = TextWidth(kFontSection, hint, 0) * hk, pad = std::round(6.0f * ui);
+                const float hw = TextWidthAt(kFontSection, hint, hk), pad = std::round(6.0f * ui);
                 const float hx = std::round(Clamp(x, 0.0f, std::fmax(0.0f, width - hw - 2 * pad)));
                 const float hy = std::round(y + h + 8.0f * ui);
                 RoundedRect(hx, hy, hw + 2 * pad, std::round(15.0f * ui) + 2 * pad, std::round(4.0f * ui), Rgba(12, 13, 17, 0.8f));
                 TextScaled(kFontSection, hx + pad, hy + pad, hint, Rgba(255, 255, 255, 0.95f), hk);
             }
             const float k = g_fonts[kFontSection].lineHeight > 0 ? std::round(0.26f * h) / g_fonts[kFontSection].lineHeight : 1.0f;
-            const float tw = TextWidth(kFontSection, label, 0) * k;
+            const float tw = TextWidthAt(kFontSection, label, k);
             TextScaled(kFontSection, std::round(x + (w - tw) * 0.5f), std::round(y + (h - 0.26f * h) * 0.5f), label,
                        Rgba(255, 255, 255, 0.65f), k);
         }
@@ -6749,7 +7348,7 @@ void FinalLapWords(float x, bool centred, float mid, float inkPx, float t, int s
         Word(g_finalLapRing, 0, White(1.0f));
     } else {  // (Not made - the board's glyphs, flashing whole.)
         const float size = inkPx * 1.35f, k = g_fonts[kFontBoard].lineHeight > 0 ? size / g_fonts[kFontBoard].lineHeight : 1.0f;
-        const float w = TextWidth(kFontBoard, "FINAL LAP", 0) * k;
+        const float w = TextWidthAt(kFontBoard, "FINAL LAP", k);
         TextSlanted(kFontBoard, std::round(centred ? x - w * 0.5f : x), std::round(mid - size * 0.5f), "FINAL LAP",
                     Rgba(r, g, b, 0.35f + 0.65f * fillA), k, 0.2f);
     }
@@ -7019,7 +7618,7 @@ void StandingsFrame(HWND window, double now)
     };
     const auto Wide = [](FontId font, const char* str, float size) {
         const float k = g_fonts[font].lineHeight > 0 ? size / g_fonts[font].lineHeight : 1.0f;
-        return TextWidth(font, str, 0) * k;
+        return TextWidthAt(font, str, k);
     };
     // The places and their stripes stay put; each rider's line floats to its new place when the order
     // changes (eased, ~0.3 s), as a TV board's. A rider new to the top ten comes up from the last place.
@@ -7103,7 +7702,7 @@ void StandingsFrame(HWND window, double now)
         };
         const auto Width = [](FontId font, const char* str, float size) {
             const float k = g_fonts[font].lineHeight > 0 ? size / g_fonts[font].lineHeight : 1.0f;
-            return TextWidth(font, str, 0) * k;
+            return TextWidthAt(font, str, k);
         };
         // (FINAL LAP over the title, in its gold.)
         FinalLapSwap(static_cast<float>(now - g_finalLapAt), px, py, std::round(pw * 0.6f), U(28), u, gold, Rgba(160, 112, 40, 1.0f),
@@ -7477,7 +8076,7 @@ void BuildStandingsPopup(const StandingsPopup& p, float t, double show, float x,
     };
     const auto Wide = [](FontId font, const char* str, float size) {
         const float k = g_fonts[font].lineHeight > 0 ? size / g_fonts[font].lineHeight : 1.0f;
-        return TextWidth(font, str, 0) * k;
+        return TextWidthAt(font, str, k);
     };
     const auto Ease = [](float a) { a = Clamp(a, 0.0f, 1.0f); return 1.0f - (1.0f - a) * (1.0f - a) * (1.0f - a); };
     const auto Back = [](float a) {  // (past 1 and back: a pop)
@@ -7805,7 +8404,7 @@ void PopupsFrame(HWND window, double now)
             BuildStandingsPopup(sample, 3.0f, 1e9, x, y, u, skin);
             const char* hint = "Drag the popups where you want them, then click the pin";
             const float hk = g_fonts[kFontSection].lineHeight > 0 ? std::round(15.0f * ui) / g_fonts[kFontSection].lineHeight : 1.0f;
-            const float hw = TextWidth(kFontSection, hint, 0) * hk, pad = std::round(6.0f * ui);
+            const float hw = TextWidthAt(kFontSection, hint, hk), pad = std::round(6.0f * ui);
             const float hx = std::round(Clamp(x, 0.0f, std::fmax(0.0f, width - hw - 2 * pad)));
             const float hy = y + h + std::round(8.0f * ui) + std::round(15.0f * ui) + 2 * pad <= height ? std::round(y + h + 8.0f * ui)
                                                                                                     : std::round(y - 8.0f * ui - 15.0f * ui - 2 * pad);
@@ -7815,7 +8414,7 @@ void PopupsFrame(HWND window, double now)
             // Where they go: a faint card, POPUPS on it.
             RoundedRect(x, y, w, h, std::round(0.12f * h), Rgba(12, 13, 17, 0.45f));
             const float k = g_fonts[kFontSection].lineHeight > 0 ? std::round(0.3f * h) / g_fonts[kFontSection].lineHeight : 1.0f;
-            const float tw = TextWidth(kFontSection, "POPUPS", 0) * k;
+            const float tw = TextWidthAt(kFontSection, "POPUPS", k);
             TextScaled(kFontSection, std::round(x + (w - tw) * 0.5f), std::round(y + (h - 0.3f * h) * 0.5f), "POPUPS", Rgba(255, 255, 255, 0.65f), k);
         }
         if (hover || ghost || g_popupsPlacing) {
@@ -7896,8 +8495,8 @@ void OverlayNameTags(NameTag* tags, int count, int width, int height, float dt, 
         char placeText[8] = "";
         if (t.place > 0)
             snprintf(placeText, sizeof placeText, "%d", t.place);
-        const float placeW = placeText[0] ? std::fmax(TextWidth(kFontTab, placeText, 0) * k + 1.3f * padX, t.height + 2.0f * padY) : 0.0f;
-        const float w = placeW + TextWidth(kFontTab, t.name, 0) * k + 2.0f * padX, h = t.height + 2.0f * padY, gap = 0.08f * h;
+        const float placeW = placeText[0] ? std::fmax(TextWidthAt(kFontTab, placeText, k) + 1.3f * padX, t.height + 2.0f * padY) : 0.0f;
+        const float w = placeW + TextWidthAt(kFontTab, t.name, k) + 2.0f * padX, h = t.height + 2.0f * padY, gap = 0.08f * h;
         const float x = t.x - 0.5f * w;
         float wanted = 0;
         bool fits = false;
@@ -7940,7 +8539,7 @@ void OverlayNameTags(NameTag* tags, int count, int width, int height, float dt, 
             const TagVertex pa{ x, y, t.z, u, u, block }, pb{ x + placeW, y, t.z, u, u, block };
             const TagVertex pc{ x + placeW, y + h, t.z, u, u, block }, pd{ x, y + h, t.z, u, u, block };
             g_tagBatch.insert(g_tagBatch.end(), { pa, pb, pc, pa, pc, pd });
-            TagText(placeText, std::round(x + 0.5f * (placeW - TextWidth(kFontTab, placeText, 0) * k)), y + padY, t.z, k,
+            TagText(placeText, std::round(x + 0.5f * (placeW - TextWidthAt(kFontTab, placeText, k))), y + padY, t.z, k,
                     podium ? Rgba(20, 20, 24, 0.96f * t.alpha) : Rgba(255, 255, 255, 0.94f * t.alpha));
         }
         TagText(t.name, x + placeW + padX, y + padY, t.z, k, Rgba(255, 255, 255, 0.94f * t.alpha));
@@ -8158,6 +8757,7 @@ void OverlayFrame(HDC dc)
             DabIndicatorFrame(window);
             RacingFlagsFrame(window, now);
             LapTimerFrame(window, now);
+            SpeedometerFrame(window, now);
             StandingsFrame(window, now);
             PopupsFrame(window, now);
             StartupHintFrame(window, now);  // (which key opens the menu, for a few seconds after the start)
