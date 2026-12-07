@@ -1,3 +1,46 @@
+# v1.7 | 2026-12-06
+MXS Remastered v1.7 OUT NOW - Standings, speedometer, autumn weather, racing flags, and more
+
+## What's new?
+- **Standings:** TV style top 10 board with 3 skins (Default, Monster SX, Top of the Moto). Shows intervals, best laps, race clock, final lap and finish, green/red flashes when positions change, and a page swipe toggle. Works when joining mid-race and in replays (in "Gameplay" tab)
+- **Holeshot and fastest lap popups:** You can move and resize them
+- **Speedometer:** Speed, gear and shift lights that go green to yellow to red and flash red on the rev limiter. You can drag it, resize it and pin it (needs "Record Demo" on in the game's settings)
+- **Gamer tags:** Names above riders' heads with their race position (size and distance sliders)
+- **Racing flags:** White flag on the last lap, checkered flag at the finish, yellow flag when a rider is down ahead of you. You can move and resize it
+- **Stadium lights:** Light poles on supercross and night tracks actually light up the track, riders and bikes
+- **Hide pit board** and **Hide game speedometer:** Replaces "Hide HUD" so you can hide just the parts you want
+- New look for the lap timer and speedometer, and their text stays sharp when you make them bigger
+- Lap timer shows your race position
+
+## Weather & ground
+- **Autumn weather:** Falling leaves, leaves covering the ground, and leaves/sticks in your roost
+- **Snow remake:** New snow texture, snow depth slider, snow on the land around the track, and the snow amount slider now spreads out patches
+- **Tilled dirt:** Tilled rows on the track that follow its turns (smoothed out in ruts)
+- **Dirt texture:** Default, Hardpack, Mulchy or Rocky (replaces "Better dirt")
+- **Dirt shade:** Default, Brown or Red Clay
+- Dirt color slider: Changes only the dirt, not grass or sand
+
+## Menu
+- New "Gameplay" tab (lap timer, standings, HUD, gamer tags, looking around). "Look" tab merged into it
+- Graphics tab split into sections
+- Menu colors: gradient with a color picker (also recolors the logo)
+- New logo
+
+## First person & replays
+- **Keep bike in view:** Keeps the front of your bike on screen when the camera aims down
+- Replay cameras split into **GoPro cameras** (helmet and chest mounts) and a separate **3rd person lock**
+
+## Bug fixes
+- Fixed shaders not working on AMD cards
+- Fixed black box showing up around a spectated rider
+- Fixed rider and bike dirt randomly disappearing
+- Fixed your first person view sometimes switching to a bot's at the start of a race
+- Fixed standings disappearing after changing track from the game's menu
+- Fixed lap timer on tracks with backwards gates (Arlington etc.)
+- Fixed glitchy ground under supercross stadium haze
+- Fixed invisible trees, smoke flicker and see-through people
+- Ground brightness no longer makes sand white
+
 # v1.6 | 2026-11-24
 MXS Remastered v1.6 OUT NOW - Lap timer, setup tab, rider/bike dirt, and more
 

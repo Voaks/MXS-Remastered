@@ -25,7 +25,11 @@ objects=()
 for s in "${sources[@]}"; do
     o="$obj/$(basename "$s").o"
     echo "  $s.cpp"
-    $CXX "${flags[@]}" -c -o "$o" "src/$s.cpp"
+    extra=()
+    # (overlay.cpp takes the patch notes in with .incbin, which zig's cache doesn't see: their checksum
+    # on its command line makes a change to them build it again.)
+    [[ "$s" == overlay ]] && extra=(-DMXCAM_NOTES_SUM="$(cksum < MXS_REMASTERED_patch_notes.txt | cut -d' ' -f1)")
+    $CXX "${flags[@]}" "${extra[@]}" -c -o "$o" "src/$s.cpp"
     objects+=("$o")
 done
 

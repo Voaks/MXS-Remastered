@@ -34,7 +34,12 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <filesystem>
+#include <fstream>
 #include <map>
+#include <mutex>
+#include <string>
+#include <thread>
 #include <vector>
 
 #include "bike.h"
@@ -403,7 +408,7 @@ void ReleaseCom(T*& p)
 }
 
 #ifdef _WIN32
-bool DecodePng(const unsigned char* png, size_t size, DecodedImage& img)
+bool DecodePng(const unsigned char* png, size_t size, DecodedImage& img, const char* what = nullptr)
 {
     if (img.tried)
         return !img.rgba.empty();
@@ -446,12 +451,14 @@ bool DecodePng(const unsigned char* png, size_t size, DecodedImage& img)
     ReleaseCom(factory);
     if (init == S_OK || init == S_FALSE)
         CoUninitialize();
-    if (img.rgba.empty())
+    if (img.rgba.empty() && what)
+        Log("hud: could not decode %s (0x%08lX)", what, static_cast<unsigned long>(hr));
+    else if (img.rgba.empty())
         Log("overlay: could not decode the logo (0x%08lX): the title is drawn as text", static_cast<unsigned long>(hr));
     return !img.rgba.empty();
 }
 #else
-bool DecodePng(const unsigned char* png, size_t size, DecodedImage& img)
+bool DecodePng(const unsigned char* png, size_t size, DecodedImage& img, const char* what = nullptr)
 {
     if (img.tried)
         return !img.rgba.empty();
@@ -464,7 +471,9 @@ bool DecodePng(const unsigned char* png, size_t size, DecodedImage& img)
         img.h = h;
     }
     stbi_image_free(pixels);
-    if (img.rgba.empty())
+    if (img.rgba.empty() && what)
+        Log("hud: could not decode %s (%s)", what, stbi_failure_reason());
+    else if (img.rgba.empty())
         Log("overlay: could not decode the logo (%s): the title is drawn as text", stbi_failure_reason());
     return !img.rgba.empty();
 }
@@ -473,6 +482,152 @@ bool DecodePng(const unsigned char* png, size_t size, DecodedImage& img)
 // The logo shrunk to w x h (area-averaged, through premultiplied alpha so its edges stay clean),
 // written into the atlas's RGBA at (x, y).
 bool DecodeLogo() { return DecodePng(kLogoPng, sizeof kLogoPng, g_logoImage); }
+
+// ---- The game's HUD pictures as installed (InstalledHudPictures) ---------------------------------
+// The game loads !@pitboard.png, !@tach.png and !@shifter.png: a loose file of that name in its folder
+// over its own (zzzz.saf), and a .saf can carry one too (custom pit boards and shift numbers). Every copy
+// found is taken: which one the game took doesn't matter, the texture matches one of them.
+}  // namespace
+
+void HudAlphaCells(const unsigned char* rgba, int w, int h, unsigned char cells[256])
+{
+    for (int cy = 0; cy < 16; ++cy)
+        for (int cx = 0; cx < 16; ++cx) {
+            int sum = 0;
+            for (int j = 0; j < 8; ++j) {
+                const int y = static_cast<int>((static_cast<long long>(cy * 16 + 2 * j) * h) / 256);
+                for (int i = 0; i < 8; ++i) {
+                    const int x = static_cast<int>((static_cast<long long>(cx * 16 + 2 * i) * w) / 256);
+                    sum += rgba[(static_cast<size_t>(y) * w + x) * 4 + 3];
+                }
+            }
+            cells[cy * 16 + cx] = static_cast<unsigned char>(sum / 64);
+        }
+}
+
+namespace {
+std::mutex                   g_hudPicturesMutex;
+std::vector<HudPictureCells> g_hudPicturesFound;
+std::atomic<bool>            g_hudPicturesDone{ false };
+bool                         g_hudPicturesStarted = false;
+
+int HudPictureKind(std::string name)
+{
+    std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return name == "pitboard.png" ? 1 : name == "tach.png" ? 2 : name == "shifter.png" ? 3 : 0;
+}
+
+void TakeHudPicture(int kind, const std::string& png, const std::string& from, std::vector<HudPictureCells>& out)
+{
+    if (png.size() < 8 || png.size() > (16u << 20))
+        return;
+    DecodedImage img;
+    if (!DecodePng(reinterpret_cast<const unsigned char*>(png.data()), png.size(), img, from.c_str()) || img.w < 16 || img.h < 16)
+        return;
+    HudPictureCells c;
+    c.kind = kind;
+    HudAlphaCells(img.rgba.data(), img.w, img.h, c.cells);
+    out.push_back(c);
+    static const char* const names[4] = { "", "pit board", "speedometer's dial", "gear numbers" };
+    Log("hud: the game's %s picture found in %s (%d x %d)", names[kind], from.c_str(), img.w, img.h);
+}
+
+// The pictures in a .saf: lines "<size> <path>" up to a line "-", then the files one after another.
+void HudPicturesInArchive(const std::filesystem::path& path, std::vector<HudPictureCells>& out)
+{
+    std::ifstream file(path, std::ios::binary);
+    if (!file)
+        return;
+    std::string header;
+    char buffer[65536];
+    size_t end = std::string::npos;
+    while (end == std::string::npos && header.size() < (16u << 20)) {
+        file.read(buffer, sizeof buffer);
+        const std::streamsize got = file.gcount();
+        if (got <= 0)
+            break;
+        header.append(buffer, static_cast<size_t>(got));
+        const size_t at = header.find("\n-\n");
+        if (at != std::string::npos)
+            end = at + 3;
+        else if (header.rfind("-\n", 0) == 0)
+            end = 2;
+    }
+    if (end == std::string::npos)
+        return;
+    unsigned long long offset = end;
+    size_t pos = 0;
+    while (pos + 2 < end) {
+        const size_t nl = header.find('\n', pos);
+        if (nl == std::string::npos || nl >= end)
+            break;
+        const std::string line = header.substr(pos, nl - pos);
+        pos = nl + 1;
+        char* after = nullptr;
+        const unsigned long long size = std::strtoull(line.c_str(), &after, 10);
+        if (!after || *after != ' ')
+            break;
+        const int kind = HudPictureKind(after + 1);
+        if (kind && size < (16u << 20)) {
+            std::ifstream data(path, std::ios::binary);
+            data.seekg(static_cast<std::streamoff>(offset));
+            std::string png(static_cast<size_t>(size), '\0');
+            data.read(&png[0], static_cast<std::streamsize>(size));
+            if (data.gcount() == static_cast<std::streamsize>(size))
+                TakeHudPicture(kind, png, path.filename().string() + "/" + (after + 1), out);
+        }
+        offset += size;
+    }
+}
+
+void HudPicturesInFolder(const wchar_t* folder, std::vector<HudPictureCells>& out)
+{
+    if (!folder || !folder[0])
+        return;
+    std::error_code error;
+    for (const auto& entry : std::filesystem::directory_iterator(std::filesystem::path(folder), error)) {
+        std::error_code e2;
+        if (!entry.is_regular_file(e2))
+            continue;
+        const std::string name = entry.path().filename().string();
+        std::string ext = entry.path().extension().string();
+        std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (ext == ".saf") {
+            HudPicturesInArchive(entry.path(), out);
+        } else if (const int kind = HudPictureKind(name)) {
+            std::ifstream file(entry.path(), std::ios::binary);
+            std::string png((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+            TakeHudPicture(kind, png, name, out);
+        }
+    }
+}
+}  // namespace
+
+bool InstalledHudPictures(std::vector<HudPictureCells>& out)
+{
+    if (!g_hudPicturesStarted) {
+        g_hudPicturesStarted = true;
+        std::thread([] {
+            std::vector<HudPictureCells> found;
+            HudPicturesInFolder(paths::GameFolder(), found);
+            const std::wstring personal = paths::PersonalFolder();
+            if (!personal.empty() && personal != paths::GameFolder())
+                HudPicturesInFolder(personal.c_str(), found);
+            {
+                std::lock_guard<std::mutex> lock(g_hudPicturesMutex);
+                g_hudPicturesFound = std::move(found);
+            }
+            g_hudPicturesDone = true;
+        }).detach();
+    }
+    if (!g_hudPicturesDone.load())
+        return false;
+    std::lock_guard<std::mutex> lock(g_hudPicturesMutex);
+    out = g_hudPicturesFound;
+    return true;
+}
+
+namespace {
 
 // The standings' logo (standings_logo_png.h), packed under the menu's.
 DecodedImage g_standingsLogoImage;
@@ -6738,8 +6893,69 @@ struct SpeedoEngine {
     int         runLength = 0;
     double      limiter = 0;
     float       speed = 0;      // shown (eased)
+    // The game's gear picture as it's drawn (GameShifterKey): which gear each of its keys shows, learnt
+    // against the recording's gear while both hold still; once sure, the gear is shown from the picture at
+    // once (the recording's is ~0.1 s behind: the game writes it in bunches).
+    struct GearPicture { int gear = -1, agree = 0, disagree = 0; };
+    std::map<unsigned long long, GearPicture> pictures;
+    std::deque<std::pair<double, unsigned long long>> keys;  // (when, the picture's key; 0 not drawn): the last 1.5 s
+    int         toldPicture = 0;
 };
 SpeedoEngine g_speedo;
+constexpr int kGearPictureSure = 20;  // (frames of agreement before a picture's gear is believed)
+
+// Learns which gear the game's gear picture shows (see SpeedoEngine::pictures), and the gear it shows now
+// (-1: not drawn, or not learnt yet).
+int SpeedoPictureGear(double now)
+{
+    SpeedoEngine& e = g_speedo;
+    unsigned long long key = 0;
+    if (!GameShifterKey(key))
+        key = 0;
+    e.keys.emplace_back(now, key);
+    while (!e.keys.empty() && now - e.keys.front().first > 1.5)
+        e.keys.pop_front();
+    // The recording's newest gear, the same for its last 0.4 s, and the picture the same over the last 0.8 s
+    // (the newest state is from up to ~0.3 s ago): the picture shows that gear.
+    if (key != 0 && !e.states.empty() && now - e.gotAt < 0.5 && e.keys.front().first < now - 0.8) {
+        const int gear = e.states.back().gear;
+        bool still = true;
+        for (auto it = e.states.rbegin(); it != e.states.rend() && it->tick + 51u >= e.states.back().tick; ++it)
+            still = still && it->gear == gear;
+        double last = now;
+        for (auto it = e.keys.rbegin(); it != e.keys.rend() && still && it->first >= now - 0.8; ++it) {
+            still = it->second == key && last - it->first < 0.1;
+            last = it->first;
+        }
+        if (still && e.states.front().tick + 51u <= e.states.back().tick) {
+            if (e.pictures.size() > 64)
+                e.pictures.clear();  // (keys that never repeat: something in the picture's draw that keeps changing)
+            SpeedoEngine::GearPicture& p = e.pictures[key];
+            if (p.agree == 0 || p.gear == gear) {
+                p.gear = gear;
+                ++p.agree;
+                if (p.agree == kGearPictureSure && p.disagree == 0 && e.toldPicture < 6) {
+                    ++e.toldPicture;
+                    Log("speedometer: the game's gear picture learnt for gear %d (%zu learnt or learning)", gear, e.pictures.size());
+                }
+            } else if (++p.disagree >= 5) {
+                p = SpeedoEngine::GearPicture{};  // (not one gear's after all: learnt again)
+            }
+        }
+    }
+    if (key == 0)
+        return -1;
+    // (Believed only once two of its keys are known to show two gears: a picture whose key doesn't change with
+    // the gear would show the old gear after a shift.)
+    const auto Sure = [](const SpeedoEngine::GearPicture& p) { return p.agree >= kGearPictureSure && p.disagree == 0; };
+    const auto found = e.pictures.find(key);
+    if (found == e.pictures.end() || !Sure(found->second))
+        return -1;
+    for (const auto& other : e.pictures)
+        if (other.first != key && Sure(other.second) && other.second.gear != found->second.gear)
+            return found->second.gear;
+    return -1;
+}
 
 // The revs' top before a bike's own is seen: a 450's 24000, the rest 28000 (a 250F's).
 double DefaultLimiter(const std::string& bike)
@@ -6819,7 +7035,10 @@ bool SpeedoEngineNow(double now, double& revs, int& gear)
     const gamertags::EngineState& b = e.states[std::min(k + 1, e.states.size() - 1)];
     const double f = b.tick > a.tick ? Clamp((at - a.tick) / static_cast<double>(b.tick - a.tick), 0.0, 1.0) : 0.0;
     revs = a.revs + (b.revs - a.revs) * f;
-    gear = a.gear;
+    // The gear: the game's picture of it as drawn, once learnt; else the newest the recording has (not played
+    // back behind it as the revs are: a gear change shows as soon as it's known).
+    const int pictured = SpeedoPictureGear(now);
+    gear = pictured >= 0 ? pictured : e.states.back().gear;
     return true;
 }
 

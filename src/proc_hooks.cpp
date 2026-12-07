@@ -177,6 +177,10 @@ std::unordered_map<GLuint, ProgramProjection> g_programProjection;  // render th
 // Flat projections (the HUD's), which the perspective-only record above leaves out: where the
 // HUD's draws land on screen, for finding the game's cursor (Config::hideCursor).
 std::unordered_map<GLuint, ProgramProjection> g_flatProjection;     // render thread only
+// The HUD's other matrices (a texture matrix), set while the HUD is drawn: (program << 32 | location) -> a
+// hash of the matrix, for telling the game's gear picture's draws apart (ShifterKey; Config::speedometer).
+std::unordered_map<unsigned long long, unsigned long long> g_hudMatrices;  // render thread only
+unsigned g_hudBeganFrame = 0;  // the frame whose HUD is being drawn (its first flat draw on screen seen)
 unsigned g_frameNumber   = 1;
 bool     g_shaderViewSet = false;  // postfx has this frame's camera
 
@@ -956,6 +960,14 @@ void NoteSceneMatrix(GLuint program, GLint location, GLsizei count, GLboolean tr
         return;
     }
     if (!isModelview) {
+        // Set while the HUD is drawn, with the speedometer on (ShifterKey).
+        if (g_hudBeganFrame == g_frameNumber && GetConfig().speedometer) {
+            unsigned long long h = 1469598103934665603ull;
+            for (int k = 0; k < 16; ++k)
+                h = (h ^ static_cast<unsigned long long>(std::llround(m[k] * 1024.0f))) * 1099511628211ull;
+            if (g_hudMatrices.size() < 256)
+                g_hudMatrices[static_cast<unsigned long long>(program) << 32 | static_cast<unsigned>(location)] = h;
+        }
         // A flat projection (the HUD's): where its draws land on screen (LeaveOutGameOverlay).
         if (GetConfig().hideCursor || GetConfig().hidePitBoard || GetConfig().hideGameSpeedo) {
             AcquireSRWLockShared(&g_lock);
@@ -1393,7 +1405,8 @@ bool g_loggedPartHidden[3] = {};
 bool LeaveOutGameOverlay(const DrawCall& draw)
 {
     const Config& cfg = GetConfig();
-    const bool parts = cfg.hidePitBoard || cfg.hideGameSpeedo;
+    // (The speedometer: the game's gear picture read as it's drawn - GameShifterKey.)
+    const bool parts = cfg.hidePitBoard || cfg.hideGameSpeedo || cfg.speedometer;
     if (!parts && !cfg.hideCursor)
         return false;
     const char* flat = FlatDrawReason();
@@ -1408,6 +1421,10 @@ bool LeaveOutGameOverlay(const DrawCall& draw)
         return false;  // the game's menus (no 3D scene), into a texture of its own, or the lens flare
     if (g_gameMenu.frameDraws.size() < 4096)
         g_gameMenu.frameDraws.push_back(FlatDrawKey(draw));
+    if (g_hudBeganFrame != g_frameNumber) {
+        g_hudBeganFrame = g_frameNumber;
+        g_hudMatrices.clear();
+    }
     const int part = parts ? GameHudPart(draw) : 0;
     if (part && (part == 1 ? cfg.hidePitBoard : cfg.hideGameSpeedo) && HideGameOverlayNow(false)) {
         ++g_hudSkipped;
@@ -8312,8 +8329,9 @@ namespace {
 // ---- The game's pit board and speedometer (Config::hidePitBoard / hideGameSpeedo) ----------------
 // The game draws its whole HUD with one program, as it draws its other flat things. Its pit board and
 // its speedometer are pictures of its own (!@pitboard.png, !@tach.png - the dial - and !@shifter.png -
-// the gear, from zzzz.saf, 256 x 256 each): known by their alpha, read once a texture (HudPictureOf),
-// matched with the game's own (16 x 16 cells' averages, every other texel; upside down too). What's
+// the gear, from zzzz.saf, 256 x 256 each; a custom one, loose in the game's folder or in a .saf, any
+// size): known by their alpha, read once a texture (HudPictureOf), matched with the game's own and with
+// the ones installed (InstalledHudPictures; 16 x 16 cells' averages, HudAlphaCells; upside down too). What's
 // written on them (the board's numbers, the speed) has a picture of its own (the game's font): told by
 // where it lands - most of it inside where the board or the dial and gear were drawn lately
 // (g_hudAreas, from what the game handed over for the draws: FlatDrawBox).
@@ -8372,13 +8390,22 @@ constexpr unsigned char kShifterAlpha[256] = {
     63,251,255,255,155,12,223,255,255,223,12,155,255,255,251,63,
     0,57,143,102,4,0,24,129,129,24,0,4,102,143,57,0
 };
-constexpr double kHudPictureOff = 12.0;  // (alpha on average, of 255: the game's own reads ~0 off)
+constexpr double kHudPictureOff = 12.0;  // (alpha on average, of 255, at most: the picture itself reads ~0 off)
 bool g_hudPartSeen[3] = {};  // (its picture drawn since the game started: the status line)
 
 int HudPictureOf(GLuint texture)
 {
     if (texture == 0 || !real_glActiveTexture)
         return kHudOther;
+    // (The pictures as installed - custom ones too - once they've been looked for: every texture asked
+    // about before is read again, against them as well.)
+    static std::vector<HudPictureCells> installed;
+    static bool haveInstalled = false;
+    if (!haveInstalled && InstalledHudPictures(installed)) {
+        haveInstalled = true;
+        g_hudPictures.clear();
+        Log("hud: %zu of the game's HUD pictures found as installed (custom ones included)", installed.size());
+    }
     const auto known = g_hudPictures.find(texture);
     if (known != g_hudPictures.end())
         return known->second;
@@ -8398,10 +8425,32 @@ int HudPictureOf(GLuint texture)
         return kind;
     if (g_activeUnit != 0)
         real_glActiveTexture(kTexture0Unit);
-    GLint width = 0, height = 0;
-    getLevel(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &width);
-    getLevel(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &height);
-    if (width == 256 && height == 256) {
+    // Its copy no bigger than 512 across if it has one, else itself up to 2048 (a custom picture can be
+    // any size: the cells are taken in proportion).
+    GLint level = -1, width = 0, height = 0;
+    for (GLint l = 0; l < 16; ++l) {
+        GLint w = 0, h = 0;
+        getLevel(GL_TEXTURE_2D, l, GL_TEXTURE_WIDTH, &w);
+        getLevel(GL_TEXTURE_2D, l, GL_TEXTURE_HEIGHT, &h);
+        if (w <= 0 || h <= 0)
+            break;
+        if (l == 0 && (w < 16 || h < 16))
+            break;
+        if (w <= 512 && h <= 512) {
+            if (w >= 16 && h >= 16) {
+                level = l;
+                width = w;
+                height = h;
+            }
+            break;
+        }
+        if (l == 0 && w <= 2048 && h <= 2048) {
+            level = 0;
+            width = w;
+            height = h;
+        }
+    }
+    if (level >= 0) {
         constexpr GLenum kPackBufferBinding = 0x88ED, kPackBuffer = 0x88EB, kPackAlignment = 0x0D05, kPackRowLength = 0x0D02,
                          kPackSkipRows = 0x0D03, kPackSkipPixels = 0x0D04;
         GLint pack = 0, alignment = 4, rowLength = 0, skipRows = 0, skipPixels = 0;
@@ -8413,43 +8462,51 @@ int HudPictureOf(GLuint texture)
         if (pack)
             bindBuffer(kPackBuffer, 0);
         if (rowLength == 0 && skipRows == 0 && skipPixels == 0) {  // (packed as read: anything else, left alone)
-            std::vector<unsigned char> rgba(256u * 256u * 4u);
-            getImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
-            int cells[256];
-            for (int cy = 0; cy < 16; ++cy)
-                for (int cx = 0; cx < 16; ++cx) {
-                    int sum = 0;
-                    for (int y = 0; y < 16; y += 2)
-                        for (int x = 0; x < 16; x += 2)
-                            sum += rgba[((static_cast<size_t>(cy) * 16 + y) * 256 + cx * 16 + x) * 4 + 3];
-                    cells[cy * 16 + cx] = sum / 64;
-                }
-            const unsigned char* const pictures[3] = { kPitBoardAlpha, kTachAlpha, kShifterAlpha };
-            double best = 1e9;
+            std::vector<unsigned char> rgba(static_cast<size_t>(width) * height * 4u);
+            getImage(GL_TEXTURE_2D, level, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+            unsigned char cells[256];
+            HudAlphaCells(rgba.data(), width, height, cells);
+            // The game's own pictures, then the ones installed.
+            std::vector<std::pair<int, const unsigned char*>> pictures = { { kHudPitBoard, kPitBoardAlpha },
+                                                                           { kHudTach, kTachAlpha },
+                                                                           { kHudShifter, kShifterAlpha } };
+            for (const HudPictureCells& c : installed)
+                pictures.push_back({ c.kind, c.cells });
+            double best = 1e9, bestLimit = 0.0;
             int bestKind = kHudOther;
-            for (int k = 0; k < 3; ++k)
+            for (const auto& picture : pictures) {
+                // (Close to it, by up to half its own alpha on average: a picture mostly see-through - a dial's
+                // thin ring - isn't matched by any other mostly see-through one.)
+                double mean = 0.0;
+                for (int c = 0; c < 256; ++c)
+                    mean += picture.second[c];
+                mean /= 256.0;
+                const double limit = std::fmin(kHudPictureOff, std::fmax(3.0, 0.5 * mean));
                 for (int flip = 0; flip < 2; ++flip) {
                     double off = 0.0;
                     for (int c = 0; c < 256; ++c) {
                         const int row = flip ? 15 - c / 16 : c / 16;
-                        off += std::abs(cells[c] - static_cast<int>(pictures[k][row * 16 + c % 16]));
+                        off += std::abs(static_cast<int>(cells[c]) - static_cast<int>(picture.second[row * 16 + c % 16]));
                     }
                     off /= 256.0;
-                    if (off < best) {
+                    if (off - limit < best - bestLimit) {
                         best = off;
-                        bestKind = k + 1;
+                        bestLimit = limit;
+                        bestKind = picture.first;
                     }
                 }
+            }
             static const char* const names[4] = { "", "pit board", "speedometer's dial", "speedometer's gear" };
-            if (best <= kHudPictureOff) {
+            if (best <= bestLimit) {
                 kind = bestKind;
-                Log("hud: picture %u is the game's %s (alpha %.1f off its own)", texture, names[bestKind], best);
+                Log("hud: picture %u (%d x %d) is the game's %s (alpha %.1f off)", texture, static_cast<int>(width << level),
+                    static_cast<int>(height << level), names[bestKind], best);
             } else {
-                static int told = 0;  // (a few of the others: a custom HUD's would show here)
-                if (told < 12) {
+                static int told = 0;  // (a few of the others, the near misses: a HUD picture not found as installed)
+                if (told < 12 && best < 3.0 * bestLimit) {
                     ++told;
-                    Log("hud: a 256 x 256 HUD picture %u, not the game's pit board or speedometer (nearest: its %s, alpha %.1f off)",
-                        texture, names[bestKind], best);
+                    Log("hud: picture %u (%d x %d) is not the game's pit board or speedometer (nearest: its %s, alpha %.1f off)",
+                        texture, static_cast<int>(width << level), static_cast<int>(height << level), names[bestKind], best);
                 }
             }
         }
@@ -8464,43 +8521,138 @@ int HudPictureOf(GLuint texture)
 // Where the flat draw about to be made lands on screen (its box, -1..1 each way: x0 y0 x1 y1), from
 // what the game handed over for it (g_streamCopies), or its buffers read back once if they're not
 // rewritten while running. False: not measurable.
+// A buffer's bytes known as they are now: [lo, hi) of data - what the game handed over (g_streamCopies), or
+// read back once if it isn't rewritten while running. False: not known.
+struct Bytes { const unsigned char* data = nullptr; size_t lo = 0, hi = 0; };
+bool BytesOf(GLuint buffer, Bytes& b)
+{
+    const auto copy = g_streamCopies.find(buffer);
+    if (copy != g_streamCopies.end()) {
+        b.data = copy->second.bytes.data();
+        b.lo = copy->second.known[0];
+        b.hi = copy->second.known[1];
+        return b.lo < b.hi;
+    }
+    if (Streamed(buffer))
+        return false;  // (rewritten while running, and not as handed over: not read back every time)
+    const std::vector<unsigned char>* contents = BufferContents(buffer);
+    if (!contents || contents->empty())
+        return false;
+    b.data = contents->data();
+    b.lo = 0;
+    b.hi = contents->size();
+    return true;
+}
+
+// A program's vattr_position (0 if it has none of that name).
+GLint PositionAttrib(GLuint program)
+{
+    using PFN_GetAttribLocationFn = GLint(APIENTRY*)(GLuint program, const char* name);
+    static PFN_GetAttribLocationFn attribLocation =
+        reinterpret_cast<PFN_GetAttribLocationFn>(GetRealGLFunction("glGetAttribLocation"));
+    static std::unordered_map<GLuint, GLint> positionOf;
+    auto position = positionOf.find(program);
+    if (position == positionOf.end()) {
+        const GLint location = attribLocation ? attribLocation(program, "vattr_position") : -1;
+        position = positionOf.emplace(program, location >= 0 ? location : 0).first;
+    }
+    return position->second;
+}
+
+// The draw's vertex indices, in order (false: not known).
+bool DrawIndices(const DrawCall& draw, std::vector<size_t>& out)
+{
+    out.clear();
+    if (draw.count <= 0 || draw.count > 65536)
+        return false;
+    if (draw.kind == DrawCall::Arrays) {
+        for (int i = 0; i < draw.count; ++i)
+            out.push_back(static_cast<size_t>(draw.first) + static_cast<size_t>(i));
+        return true;
+    }
+    const auto element = g_elementBuffers.find(g_vao);
+    Bytes indices;
+    if (element == g_elementBuffers.end() || element->second == 0 || !BytesOf(element->second, indices))
+        return false;
+    const size_t width = draw.type == GL_UNSIGNED_BYTE ? 1 : draw.type == GL_UNSIGNED_SHORT ? 2 : draw.type == GL_UNSIGNED_INT ? 4 : 0;
+    const size_t start = reinterpret_cast<uintptr_t>(draw.indices);
+    if (width == 0 || start < indices.lo || start + static_cast<size_t>(draw.count) * width > indices.hi)
+        return false;
+    for (int i = 0; i < draw.count; ++i) {
+        const unsigned char* at = indices.data + start + static_cast<size_t>(i) * width;
+        out.push_back(width == 1 ? at[0] : width == 2 ? static_cast<size_t>(at[0]) | static_cast<size_t>(at[1]) << 8
+                                                      : static_cast<size_t>(at[0]) | static_cast<size_t>(at[1]) << 8 |
+                                                            static_cast<size_t>(at[2]) << 16 | static_cast<size_t>(at[3]) << 24);
+    }
+    return true;
+}
+
+// What tells the game's gear picture's draws apart - which gear it shows: its vertices' attributes other than
+// where they are (texture coordinates: the picture's cell; the 2-wide ones alone if it has any), and the
+// program's other matrices set while the HUD is drawn (a texture matrix). Not where it's drawn (it may move).
+// 0: not readable.
+unsigned long long ShifterKey(const DrawCall& draw)
+{
+    if (draw.count <= 0 || draw.count > 1024)
+        return 0;
+    std::vector<size_t> indices;
+    if (!DrawIndices(draw, indices))
+        return 0;
+    const GLint position = PositionAttrib(g_program);
+    const AttribPointer* attribs[16] = {};
+    bool twoWide = false;
+    for (unsigned i = 0; i < 16; ++i) {
+        if (static_cast<GLint>(i) == position)
+            continue;
+        const auto found = g_vaoAttribs.find(static_cast<unsigned long long>(g_vao) << 4 | i);
+        if (found == g_vaoAttribs.end() || found->second.buffer == 0 || found->second.type != GL_FLOAT || found->second.size < 1 ||
+            found->second.size > 4)
+            continue;
+        attribs[i] = &found->second;
+        twoWide = twoWide || found->second.size == 2;
+    }
+    unsigned long long key = 1469598103934665603ull;
+    const auto Mix = [&key](unsigned long long x) { key = (key ^ x) * 1099511628211ull; };
+    Mix(g_program);
+    for (unsigned i = 0; i < 16; ++i) {
+        const AttribPointer* a = attribs[i];
+        if (!a || (twoWide && a->size != 2))
+            continue;
+        Bytes vertices;
+        if (!BytesOf(a->buffer, vertices))
+            return 0;
+        const size_t stride = a->stride > 0 ? static_cast<size_t>(a->stride) : static_cast<size_t>(a->size) * 4;
+        const size_t bytes = static_cast<size_t>(a->size) * 4;
+        Mix(i);
+        for (size_t index : indices) {
+            const size_t at = a->offset + index * stride;
+            if (at < vertices.lo || at + bytes > vertices.hi)
+                return 0;
+            float v[4] = {};
+            std::memcpy(v, vertices.data + at, bytes);
+            for (int c = 0; c < a->size; ++c)
+                Mix(static_cast<unsigned long long>(std::llround(v[c] * 1024.0f)));
+        }
+    }
+    unsigned long long matrices = 0;  // (in any order)
+    for (const auto& m : g_hudMatrices)
+        if (static_cast<GLuint>(m.first >> 32) == g_program)
+            matrices += m.second * 0x9E3779B97F4A7C15ull ^ m.first;
+    Mix(matrices);
+    return key | 1;
+}
+
+unsigned long long g_shifterKey = 0;
+unsigned g_shifterFrame = 0;
+
 bool FlatDrawBox(const DrawCall& draw, float box[4])
 {
     if (draw.count <= 0 || draw.count > 65536)
         return false;
-    using PFN_GetAttribLocationFn = GLint(APIENTRY*)(GLuint program, const char* name);
-    static PFN_GetAttribLocationFn attribLocation =
-        reinterpret_cast<PFN_GetAttribLocationFn>(GetRealGLFunction("glGetAttribLocation"));
-    static std::unordered_map<GLuint, GLint> positionOf;  // program -> its vattr_position
-    auto position = positionOf.find(g_program);
-    if (position == positionOf.end()) {
-        const GLint location = attribLocation ? attribLocation(g_program, "vattr_position") : -1;
-        position = positionOf.emplace(g_program, location >= 0 ? location : 0).first;
-    }
-    const auto pointer = g_vaoAttribs.find(static_cast<unsigned long long>(g_vao) << 4 | static_cast<unsigned>(position->second));
+    const auto pointer = g_vaoAttribs.find(static_cast<unsigned long long>(g_vao) << 4 | static_cast<unsigned>(PositionAttrib(g_program)));
     if (pointer == g_vaoAttribs.end() || pointer->second.buffer == 0 || pointer->second.type != GL_FLOAT || pointer->second.size < 2)
         return false;
     const AttribPointer& a = pointer->second;
-    // A buffer's bytes known as they are now: [lo, hi) of data.
-    struct Bytes { const unsigned char* data = nullptr; size_t lo = 0, hi = 0; };
-    const auto BytesOf = [](GLuint buffer, Bytes& b) {
-        const auto copy = g_streamCopies.find(buffer);
-        if (copy != g_streamCopies.end()) {
-            b.data = copy->second.bytes.data();
-            b.lo = copy->second.known[0];
-            b.hi = copy->second.known[1];
-            return b.lo < b.hi;
-        }
-        if (Streamed(buffer))
-            return false;  // (rewritten while running, and not as handed over: not read back every time)
-        const std::vector<unsigned char>* contents = BufferContents(buffer);
-        if (!contents || contents->empty())
-            return false;
-        b.data = contents->data();
-        b.lo = 0;
-        b.hi = contents->size();
-        return true;
-    };
     Bytes vertices, indices;
     if (!BytesOf(a.buffer, vertices))
         return false;
@@ -8621,6 +8773,12 @@ int GameHudPart(const DrawCall& draw)
     if (picture != kHudOther) {
         const int part = picture == kHudPitBoard ? 0 : 1;
         g_hudPartSeen[part + 1] = true;
+        if (picture == kHudShifter && GetConfig().speedometer) {
+            g_shifterKey = ShifterKey(draw);
+            g_shifterFrame = g_frameNumber;
+            if (IsDumping())
+                DumpCall("^ HUD  the game's gear picture: key %016llX", g_shifterKey);
+        }
         if (FlatDrawBox(draw, box))
             GrowBox(g_hudAreas[part].now, g_hudAreas[part].haveNow, box);
         if (IsDumping())
@@ -9586,5 +9744,13 @@ const char* GameOverlayStatusText()
 }
 
 bool OnTrack() { return g_onTrack.load(); }
+
+bool GameShifterKey(unsigned long long& key)
+{
+    if (g_shifterFrame == 0 || g_shifterKey == 0 || g_frameNumber - g_shifterFrame > 1)
+        return false;
+    key = g_shifterKey;
+    return true;
+}
 
 }  // namespace mxcam

@@ -2,6 +2,8 @@
 //   In-game settings panel (Config::menuKey, E by default).
 #pragma once
 
+#include <vector>
+
 #include <windows.h>
 
 namespace mxcam {
@@ -41,6 +43,19 @@ void OverlayNameTags(NameTag* tags, int count, int width, int height, float dt, 
 // cursor once the mouse is left alone (moving or clicking it shows it for a few seconds).
 // cursor: asks about the cursor, else the HUD parts.
 bool HideGameOverlayNow(bool cursor);
+
+// The game's HUD pictures as installed - pitboard.png (kind 1), tach.png (2), shifter.png (3), loose in the
+// game's or personal folder or in a .saf there, custom ones included - each copy's alpha as 16 x 16 cells
+// (HudAlphaCells). Looked for on a thread of its own the first time asked: false till it's done.
+struct HudPictureCells {
+    int           kind = 0;
+    unsigned char cells[256] = {};
+};
+bool InstalledHudPictures(std::vector<HudPictureCells>& out);
+
+// A picture's alpha (RGBA, top row first) as 16 x 16 cells' averages: 8 x 8 points a cell, spread over it
+// in proportion (any size: a 256 x 256 picture's every other texel).
+void HudAlphaCells(const unsigned char* rgba, int w, int h, unsigned char cells[256]);
 
 // Esc presses that went to the game since last asked (it opens and closes the game's menu).
 int TakeGameEscapes();

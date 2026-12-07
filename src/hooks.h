@@ -95,6 +95,11 @@ bool GameMenuPageShown();
 // For the OTHER tab: what hiding the game's HUD and cursor is doing ("" when both are off).
 const char* GameOverlayStatusText();
 
+// The game's gear picture (its HUD's shifter.png) as drawn this frame or the last, with the speedometer on:
+// a key for which gear it shows (the same gear, the same key; learnt against the recording's gear by the
+// speedometer). False: not drawn (the game's HUD off, neutral, a menu).
+bool GameShifterKey(unsigned long long& key);
+
 // Writes the last 15 s of per-frame camera data to MXS_REMASTERED_trace.csv, then keeps recording for
 // the given number of seconds.
 void StartTrace(double seconds);

@@ -308,6 +308,74 @@ bool WriteBmp(const std::wstring& path, const std::vector<unsigned char>& rgb, i
 
 }  // namespace
 
+// A PNG of an RGBA picture, its pixels stored uncompressed (hudcustom: a custom pit board in the game's folder).
+static void WritePng(const std::wstring& path, int w, int h, const std::vector<unsigned char>& rgba)
+{
+    static unsigned crcTable[256];
+    if (!crcTable[1])
+        for (unsigned n = 0; n < 256; ++n) {
+            unsigned c = n;
+            for (int k = 0; k < 8; ++k)
+                c = c & 1 ? 0xEDB88320u ^ (c >> 1) : c >> 1;
+            crcTable[n] = c;
+        }
+    std::vector<unsigned char> out = { 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A };
+    const auto Be = [](std::vector<unsigned char>& v, unsigned x) {
+        for (int k = 3; k >= 0; --k)
+            v.push_back(static_cast<unsigned char>(x >> (8 * k)));
+    };
+    const auto Chunk = [&](const char* type, const std::vector<unsigned char>& data) {
+        Be(out, static_cast<unsigned>(data.size()));
+        std::vector<unsigned char> body(type, type + 4);
+        body.insert(body.end(), data.begin(), data.end());
+        unsigned c = 0xFFFFFFFFu;
+        for (unsigned char b : body)
+            c = crcTable[(c ^ b) & 0xFF] ^ (c >> 8);
+        out.insert(out.end(), body.begin(), body.end());
+        Be(out, c ^ 0xFFFFFFFFu);
+    };
+    std::vector<unsigned char> header;
+    Be(header, static_cast<unsigned>(w));
+    Be(header, static_cast<unsigned>(h));
+    header.insert(header.end(), { 8, 6, 0, 0, 0 });
+    Chunk("IHDR", header);
+    std::vector<unsigned char> raw;
+    for (int y = 0; y < h; ++y) {
+        raw.push_back(0);
+        raw.insert(raw.end(), rgba.begin() + static_cast<size_t>(y) * w * 4, rgba.begin() + static_cast<size_t>(y + 1) * w * 4);
+    }
+    std::vector<unsigned char> z = { 0x78, 0x01 };
+    unsigned a = 1, b = 0;
+    for (unsigned char x : raw) {
+        a = (a + x) % 65521;
+        b = (b + a) % 65521;
+    }
+    for (size_t at = 0; at < raw.size(); at += 65535) {
+        const size_t n = std::min<size_t>(65535, raw.size() - at);
+        z.push_back(at + n == raw.size() ? 1 : 0);
+        z.push_back(static_cast<unsigned char>(n & 0xFF));
+        z.push_back(static_cast<unsigned char>(n >> 8));
+        z.push_back(static_cast<unsigned char>(~n & 0xFF));
+        z.push_back(static_cast<unsigned char>((~n >> 8) & 0xFF));
+        z.insert(z.end(), raw.begin() + at, raw.begin() + at + n);
+    }
+    Be(z, (b << 16) | a);
+    Chunk("IDAT", z);
+    Chunk("IEND", {});
+    FILE* f = _wfopen(path.c_str(), L"wb");
+    if (f) {
+        fwrite(out.data(), 1, out.size(), f);
+        fclose(f);
+    }
+}
+
+// The custom pit board's alpha (hudcustom): a ring with a solid middle, nothing like the game's own pictures.
+static unsigned char CustomPitAlpha(int x, int y, int size)
+{
+    const float u = (x + 0.5f) / size - 0.5f, v = (y + 0.5f) / size - 0.5f, r = std::sqrt(u * u + v * v);
+    return r < 0.15f || (r > 0.3f && r < 0.42f) ? 255 : u > 0.2f && v < -0.3f ? 180 : 0;
+}
+
 int main(int argc, char** argv)
 {
     if (argc < 3) {
@@ -347,6 +415,15 @@ int main(int argc, char** argv)
     }
     const std::wstring ini = dir + L"MXS_REMASTERED.ini";
     DeleteFileW(ini.c_str());
+    // hudcustom: a custom pit board (512 x 512) in the game's folder, the game's own pit board's place taken by it.
+    DeleteFileW((dir + L"pitboard.png").c_str());
+    if (mode == "hudcustom") {
+        std::vector<unsigned char> custom(512 * 512 * 4, 255);
+        for (int y = 0; y < 512; ++y)
+            for (int x = 0; x < 512; ++x)
+                custom[(static_cast<size_t>(y) * 512 + x) * 4 + 3] = CustomPitAlpha(x, y, 512);
+        WritePng(dir + L"pitboard.png", 512, 512, custom);
+    }
     const char* neutral =
         "[Graphics]\nShaders=1\nTimeOfDay=-1\nShadows=0\nAmbientOcclusion=0\nSunRays=0\nBloom=0\nExposure=0\n"
         "Contrast=0\nSaturation=0\nVignette=0\nAntiAliasing=0\nSharpen=0\nDirtDetail=0\nMotionBlur=0\nDepthOfField=0\n"
@@ -444,7 +521,7 @@ int main(int argc, char** argv)
         settings = base.replace(base.find("Shadows=0"), 9, "Shadows=1\nShadowMap=1\nShadowDistance=60\nShadowMapSize=4096");
     else if (mode == "headshadow" || mode == "bodyshadow")  // first person: your helmet isn't drawn, a ball stands in for it in the shadow map
         settings = base.replace(base.find("Shadows=0"), 9, "Shadows=1\nShadowMap=1");
-    else if (mode == "hidehud" || mode == "hudesc" || mode == "hudlong")  // the HUD hidden while riding at once, shown with the game's menu (Esc)
+    else if (mode == "hidehud" || mode == "hudesc" || mode == "hudlong" || mode == "hudcustom")  // the HUD hidden while riding at once, shown with the game's menu (Esc)
         settings = base + "[Other]\nHidePitBoard=1\n";
     else if (mode == "dof")
         settings = base.replace(base.find("DepthOfField=0"), 14, "DepthOfField=1\nDofFocus=60");
@@ -960,7 +1037,19 @@ int main(int argc, char** argv)
             0,38,20,1,0,0,0,0,0,0,0,0,0,22,39,0, 0,0,142,27,0,0,0,0,0,0,0,0,20,152,0,0,
             0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 };
         std::vector<unsigned char> picture(256 * 256 * 4, 255);
+        const bool customPit = mode == "hudcustom";
         for (int t = 0; t < 2; ++t) {
+            if (t == 0 && customPit) {  // (the custom pit board, as the game would load it: 512 x 512)
+                std::vector<unsigned char> custom(512 * 512 * 4, 255);
+                for (int y = 0; y < 512; ++y)
+                    for (int x = 0; x < 512; ++x)
+                        custom[(static_cast<size_t>(y) * 512 + x) * 4 + 3] = CustomPitAlpha(x, y, 512);
+                p_glGenTextures(1, &pitTex);
+                p_glBindTexture(GL_TEXTURE_2D, pitTex);
+                p_glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 512, 512, 0, GL_RGBA, GL_UNSIGNED_BYTE, custom.data());
+                p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+                continue;
+            }
             const unsigned char* cells = t == 0 ? kPit : kTach;
             for (int y = 0; y < 256; ++y)
                 for (int x = 0; x < 256; ++x)
@@ -1195,7 +1284,10 @@ int main(int argc, char** argv)
     // frames (past kHudRecentFrames; another page of it from 600, 7 of its 10 draws), Esc closes it at 800: the HUD under it was never the menu's - hidden
     // after (it was once learnt as a page, the menu then "open" whenever the HUD was drawn).
     const bool hudLong = mode == "hudlong";
-    const bool hideHud = mode == "hidehud" || hudEsc || hudLong;
+    // hudcustom: hidehud with a custom pit board (pitboard.png in the game's folder, 512 x 512): hidden all the same
+    // (from frame 40: the pictures installed are looked for on a thread at first).
+    const bool hudCustom = mode == "hudcustom";
+    const bool hideHud = mode == "hidehud" || hudEsc || hudLong || hudCustom;
     int frames = gamerTags ? 100000 : roostRun ? 2000 : rivalStep ? 700 : rivalRoost ? 320 : timing ? 160 : gateBox || wheelDrift || rival || riderFar ? 260 : hiddenWheels || rearHidden ? 200 : hudLong ? 900 : hideHud ? 330 : headShadow ? 40 : stadiumSwap ? 40 : 12;
     // hidehud: the game's menu over the race, a draw of its own (another texture) right of the HUD.
     // Esc opens it (frames 100-199), Esc closes it; then it's opened and closed without Esc (frames
@@ -1203,6 +1295,8 @@ int main(int argc, char** argv)
     // menu's draws flash for one frame alone (flat draws matching its page by chance): never the menu.
     int hudFrames[6] = { 3, 180, 220, 290, 318, 325 };
     bool hudShownAt[6] = { false, !hudEsc, false, !hudEsc, false, false };
+    if (hudCustom)
+        hudFrames[0] = 40;
     if (hudLong) {
         const int f[6] = { 3, 400, 760, 880, -1, -1 };
         const bool shown[6] = { false, true, true, false, false, false };

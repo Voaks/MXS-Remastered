@@ -1288,7 +1288,8 @@ void Work()
                 Log("gamer tags: F11 report written to MXS_REMASTERED_tags.txt");
             }
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(40));
+        // (Looked at more often for the speedometer: its gear shows the moment the game writes it.)
+        std::this_thread::sleep_for(std::chrono::milliseconds(s.engineWant ? 10 : 40));
     }
     m.Reset();
     m.Forget();
