@@ -34,11 +34,12 @@ struct NameTag {
 };
 void OverlayNameTags(NameTag* tags, int count, int width, int height, float dt, bool stateSaved, int depthFunc, bool report = false);
 
-// Hiding the game's HUD and cursor while riding (OTHER tab: Config::hideHud / hideCursor).
+// Hiding the game's pit board, its speedometer and cursor while riding (GAMEPLAY tab:
+// Config::hidePitBoard / hideGameSpeedo / hideCursor).
 // They're hidden while the 3D scene is on screen (riding, spectating, a replay; never the game's
 // menus) and the game's menu isn't open over it (GameMenuOverScene). The HUD goes at once; the
 // cursor once the mouse is left alone (moving or clicking it shows it for a few seconds).
-// cursor: asks about the cursor, else the HUD.
+// cursor: asks about the cursor, else the HUD parts.
 bool HideGameOverlayNow(bool cursor);
 
 // Esc presses that went to the game since last asked (it opens and closes the game's menu).

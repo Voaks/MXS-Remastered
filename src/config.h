@@ -245,7 +245,8 @@ struct Config {
     bool   dumpShaders      = false;      // writes the game's shader sources to MXS_REMASTERED_shaders\ (diagnostics)
 
     // [Other] quality of life
-    bool   hideHud          = false;      // hide the game's HUD while riding (it shows again while you use the mouse)
+    bool   hidePitBoard     = false;      // hide the game's pit board while riding (shown with the game's menu)
+    bool   hideGameSpeedo   = false;      // hide the game's own speedometer (tach + gear) while riding (same)
     bool   hideCursor       = false;      // hide the game's mouse cursor while riding (same)
     double brakeSqueal      = 0.0;        // 0..1 the brake squeal's loudness (brake.cpp; 0 = off): OTHER, SOUND MODS
     bool   dabIndicator     = false;      // bottom right: red standing, green while the game's Sit/Dab key sits you (dab.cpp)

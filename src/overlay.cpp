@@ -2416,10 +2416,14 @@ const RowDef kRows[] = {
     Slider(kTabReplay, nullptr,           "Pitch",                &Config::replayPitchDeg,   -10.0, 45.0,  0.5,    1.0,    1, "\xB0")
         .Help("How far the camera looks down. Negative looks up."),
     // ======== GAMEPLAY ========
-    Toggle(kTabGameplay, "HUD",           "Hide HUD",                  &Config::hideHud)
-        .Help("Hides the game's HUD (timing, positions, chat) while you ride, spectate or watch a "
-              "replay, for a clean view. Open the game's menu (Esc) and it's all there as usual; "
-              "close it and the HUD goes again. Never hidden in the game's menus."),
+    Toggle(kTabGameplay, "HUD",           "Hide pit board",            &Config::hidePitBoard)
+        .Help("Hides the game's pit board (the board the hand holds out, and what's written on it) "
+              "while you ride, spectate or watch a replay. The rest of the HUD stays. Open the "
+              "game's menu (Esc) and it's there as usual. Never hidden in the game's menus."),
+    Toggle(kTabGameplay, nullptr,          "Hide game speedometer",     &Config::hideGameSpeedo)
+        .Help("Hides the game's own speedometer (its tach and gear) while you ride, spectate or "
+              "watch a replay - handy with this mod's speedometer on. The rest of the HUD stays. "
+              "Open the game's menu (Esc) and it's there as usual."),
     Toggle(kTabGameplay, nullptr,          "Hide cursor",               &Config::hideCursor)
         .Help("Hides the game's mouse cursor while you ride or watch a replay. It comes back as soon "
               "as you move the mouse, and is never hidden in the game's menus."),
@@ -2752,7 +2756,7 @@ size_t g_menuBegin = 0, g_menuEnd = 0, g_menuCursor = SIZE_MAX;
 constexpr float  kFadedOpacity = 0.06f;
 constexpr double kAdjustHold   = 0.6;  // s the menu stays faded after the last arrow key step
 
-// ---- The game's HUD and cursor while riding (Config::hideHud / hideCursor) -----------------
+// ---- The game's HUD parts and cursor while riding (Config::hidePitBoard / hideGameSpeedo / hideCursor)
 // The cursor: activity is the mouse moving or a button / Esc going down; it shows it for a few
 // seconds. The HUD: hidden all the while you ride, shown with the game's menu (GameMenuOverScene),
 // which Esc opens: Esc presses to the game are counted for it (TakeGameEscapes).
@@ -2978,7 +2982,7 @@ LRESULT CALLBACK PanelWindowProc(HWND window, UINT message, WPARAM wParam, LPARA
         return g_windowUnicode ? CallWindowProcW(g_previousProc, window, message, wParam, lParam)
                                : CallWindowProcA(g_previousProc, window, message, wParam, lParam);
     // Esc going down for the game (not held, not to this panel, which keeps presses to itself): the
-    // game's menu opens or closes (Config::hideHud shows the HUD with it).
+    // game's menu opens or closes (the hidden HUD parts show with it).
     if (message == WM_KEYDOWN) {
         g_keyMessages = true;
         if (wParam == VK_ESCAPE && !(lParam & (1 << 30)) && !g_menuOpen.load(std::memory_order_relaxed))
@@ -5180,7 +5184,7 @@ void BuildPanel(int screenWidth, int screenHeight, const Input& in, double now)
         } else if (g_panel.tab == kTabGameplay) {
             // (The HUD's state, and the controller's for looking around.)
             const char* status = GameOverlayStatusText();
-            snprintf(readout, sizeof readout, "%s   \xB7   %s", status[0] ? status : "ESC SHOWS A HIDDEN HUD, THE MOUSE A HIDDEN CURSOR",
+            snprintf(readout, sizeof readout, "%s   \xB7   %s", status[0] ? status : "ESC SHOWS A HIDDEN PIT BOARD OR SPEEDOMETER, THE MOUSE A HIDDEN CURSOR",
                      cfg.controllerLook ? gamepad::StatusText() : "CONTROLLER LOOK OFF");
         } else if (g_panel.tab == kTabReplay) {
             // (Replays are looked for only while something would change them.)
@@ -8604,7 +8608,7 @@ void OverlayGameKeyDown(int vk, bool repeat)
 bool HideGameOverlayNow(bool cursor)
 {
     const Config& cfg = GetConfig();
-    if (!(cursor ? cfg.hideCursor : cfg.hideHud) || !SceneOnScreen() || GameMenuOverScene())
+    if (!(cursor ? cfg.hideCursor : cfg.hidePitBoard || cfg.hideGameSpeedo) || !SceneOnScreen() || GameMenuOverScene())
         return false;
     // The HUD: all the while you ride or watch (this panel open too: turned on, it goes at once).
     if (!cursor)
@@ -8668,9 +8672,9 @@ void OverlayFrame(HDC dc)
     // Polled every frame, even while closed, so a key held during the toggle doesn't re-fire.
     const bool menuKey = PollKey(g_keys.menu, cfg.menuKey, false, now);
     const bool escape  = PollKey(g_keys.escape, VK_ESCAPE, false, now);
-    // The game's menu (Config::hideHud): Esc presses are counted by the window procedure; if the
-    // game's window never gets key messages (input read some other way), from the key itself.
-    if (cfg.hideHud && window && g_glAvailable)
+    // The game's menu (the hidden HUD parts show with it): Esc presses are counted by the window procedure;
+    // if the game's window never gets key messages (input read some other way), from the key itself.
+    if ((cfg.hidePitBoard || cfg.hideGameSpeedo) && window && g_glAvailable)
         SubclassWindow(window);
     if (escape && focus && !g_panel.open && !g_keyMessages.load(std::memory_order_relaxed))
         ++g_gameEscapes;

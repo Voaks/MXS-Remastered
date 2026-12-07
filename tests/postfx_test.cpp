@@ -445,7 +445,7 @@ int main(int argc, char** argv)
     else if (mode == "headshadow" || mode == "bodyshadow")  // first person: your helmet isn't drawn, a ball stands in for it in the shadow map
         settings = base.replace(base.find("Shadows=0"), 9, "Shadows=1\nShadowMap=1");
     else if (mode == "hidehud" || mode == "hudesc" || mode == "hudlong")  // the HUD hidden while riding at once, shown with the game's menu (Esc)
-        settings = base + "[Other]\nHideHud=1\n";
+        settings = base + "[Other]\nHidePitBoard=1\n";
     else if (mode == "dof")
         settings = base.replace(base.find("DepthOfField=0"), 14, "DepthOfField=1\nDofFocus=60");
     else if (mode == "motion")  // the helmet cam off: its smoothing would take most of the turning out
@@ -938,6 +938,41 @@ int main(int argc, char** argv)
     const unsigned char texel[4] = { 255, 255, 255, 255 };
     p_glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, texel);
     p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_NEAREST);
+    // (hidehud: the game's pit board and speedometer dial pictures - their alpha as the game's own, 16 x 16
+    // cells - for the HUD draws: the pit board hidden, the dial not.)
+    GLuint pitTex = 0, tachTex = 0;
+    {
+        static const unsigned char kPit[256] = {
+            0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+            0,0,0,4,77,96,96,96,96,96,96,96,96,96,54,0, 63,98,162,211,220,235,255,255,255,255,255,255,255,203,169,109,
+            255,255,255,255,235,230,255,255,255,255,255,255,255,141,31,233, 155,144,203,216,127,255,255,255,255,255,255,255,255,210,0,218,
+            0,0,64,184,156,255,255,255,255,255,255,255,255,255,117,226, 0,0,64,255,255,255,255,255,255,255,255,255,255,255,255,255,
+            0,0,64,255,255,255,255,255,255,255,255,255,255,255,255,255, 0,0,64,255,255,255,255,255,255,255,255,255,255,255,255,254,
+            0,0,24,250,255,255,255,255,255,255,255,255,255,255,255,201, 0,0,0,90,234,255,255,255,255,255,255,255,255,255,210,42,
+            0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 };
+        static const unsigned char kTach[256] = {
+            0,0,0,0,15,97,62,96,96,60,100,15,0,0,0,0, 0,0,0,111,50,45,21,30,37,19,46,52,114,0,0,0,
+            0,7,57,36,69,0,0,28,34,0,30,59,39,58,9,0, 0,48,124,0,60,0,0,0,0,0,37,60,9,121,49,0,
+            28,44,0,0,0,0,0,0,0,0,0,0,0,0,47,31, 54,91,92,0,0,0,0,0,0,0,0,0,12,73,112,54,
+            49,0,8,0,0,0,0,0,0,0,0,0,10,30,10,53, 161,14,0,0,0,0,0,0,0,0,0,0,0,0,7,162,
+            35,10,18,0,0,0,0,0,0,0,0,0,0,22,20,32, 162,48,34,0,0,0,0,0,0,0,0,0,0,70,76,167,
+            33,0,0,0,0,0,0,0,0,0,0,0,0,0,0,34, 16,173,0,0,0,0,0,0,0,0,0,0,0,0,169,20,
+            0,38,20,1,0,0,0,0,0,0,0,0,0,22,39,0, 0,0,142,27,0,0,0,0,0,0,0,0,20,152,0,0,
+            0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 };
+        std::vector<unsigned char> picture(256 * 256 * 4, 255);
+        for (int t = 0; t < 2; ++t) {
+            const unsigned char* cells = t == 0 ? kPit : kTach;
+            for (int y = 0; y < 256; ++y)
+                for (int x = 0; x < 256; ++x)
+                    picture[(static_cast<size_t>(y) * 256 + x) * 4 + 3] = cells[(y / 16) * 16 + x / 16];
+            GLuint& tex = t == 0 ? pitTex : tachTex;
+            p_glGenTextures(1, &tex);
+            p_glBindTexture(GL_TEXTURE_2D, tex);
+            p_glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 256, 256, 0, GL_RGBA, GL_UNSIGNED_BYTE, picture.data());
+            p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        }
+        p_glBindTexture(GL_TEXTURE_2D, gameTexture);
+    }
     // The tire's dark rubber and the disc's steel (as the bike shader samples them).
     GLuint rubberTex = 0, steelTex = 0;
     for (GLuint* tex : { &rubberTex, &steelTex }) {
@@ -980,6 +1015,9 @@ int main(int argc, char** argv)
                               mode == "shadows" ? 0.0f : (mode == "offscreen" || stadium || hillTree || decal) || farTower ? 0.99f : headShadow ? 0.83f : 0.5f };
     const float hud[16] = { 0.05f, 0, 0, 0, 0, 0.05f, 0, 0, 0, 0, 0.05f, 0, 0, 0.3f, -1, 1 };  // scaled: the HUD
     const float flare[16] = { 0.05f, 0, 0, 0, 0, 0.05f, 0, 0, 0, 0, 0.05f, 0, -0.3f, 0.3f, -1, 1 };  // the game's lens flare
+    // (hidehud: the game's speedometer dial, left of the flare - not hidden with only the pit board hidden.)
+    const float tachMv[16] = { 0.05f, 0, 0, 0, 0, 0.05f, 0, 0, 0, 0, 0.05f, 0, -0.5f, 0.3f, -1, 1 };
+    const int tachX = static_cast<int>((1.0f - projection[0] * 0.5f) * 0.5f * W);
     const int flareX = static_cast<int>((1.0f - projection[0] * 0.3f) * 0.5f * W);
 
     std::vector<unsigned char> rgb(static_cast<size_t>(W) * H * 3);
@@ -1174,7 +1212,7 @@ int main(int argc, char** argv)
     GLuint hudTextures[11] = {};  // (hudlong: the HUD's other draws)
     if (hudLong)
         p_glGenTextures(11, hudTextures);
-    Pixel hudAt[6] = {}, menuAt[6] = {};
+    Pixel hudAt[6] = {}, menuAt[6] = {}, tachAt[6] = {};
     GLuint menuTextures[10] = {};  // the menu: ten draws of its own (a panel, its texts, buttons; the game's pages have 10 to 21)
     if (hideHud)
         p_glGenTextures(10, menuTextures);
@@ -2017,7 +2055,22 @@ int main(int argc, char** argv)
         if (!hillTree)  // (hilltree: the faded rider's uniform still set as the scene ends - its HUD isn't drawn)
             gl.Uniform3fv(oColor, 1, white);
         gl.BindVertexArray(arrays[2]);
+        GLint unit0Was = 0;
+        if (hideHud) {  // (the HUD's square: the game's pit board)
+            gl.ActiveTexture(0x84C0);
+            p_glGetIntegerv(GL_TEXTURE_BINDING_2D, &unit0Was);
+            p_glBindTexture(GL_TEXTURE_2D, pitTex);
+            gl.ActiveTexture(0x84C0 + 2);
+        }
         p_glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, nullptr);
+        if (hideHud) {  // (and the game's speedometer dial, left of it: stays)
+            gl.ActiveTexture(0x84C0);
+            p_glBindTexture(GL_TEXTURE_2D, tachTex);
+            gl.UniformMatrix4fv(oMv, 1, GL_FALSE, tachMv);
+            p_glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, nullptr);
+            p_glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(unit0Was));
+            gl.ActiveTexture(0x84C0 + 2);
+        }
         // The game's lens flare: a sprite added onto the picture, left of the HUD.
         p_glBlendFunc(GL_ONE, GL_ONE);
         gl.UniformMatrix4fv(oMv, 1, GL_FALSE, flare);
@@ -2076,6 +2129,8 @@ int main(int argc, char** argv)
                 hudAt[k] = Pixel{ px[0], px[1], px[2] };
                 p_glReadPixels(menuX, H - 1 - 130, 1, 1, GL_RGB, GL_UNSIGNED_BYTE, px);
                 menuAt[k] = Pixel{ px[0], px[1], px[2] };
+                p_glReadPixels(tachX, H - 1 - 130, 1, 1, GL_RGB, GL_UNSIGNED_BYTE, px);
+                tachAt[k] = Pixel{ px[0], px[1], px[2] };
             }
         }
 
@@ -2221,6 +2276,8 @@ int main(int argc, char** argv)
                   (std::string("the HUD is ") + (hudShownAt[k] ? "shown " : "hidden ") + kWhen[k]).c_str());
             if (hudShownAt[k])
                 Check(menuAt[k].g > 200 && menuAt[k].r < 60, (std::string("the game's menu is drawn ") + kWhen[k]).c_str());
+            Check(tachAt[k].r == 255 && tachAt[k].g == 255 && tachAt[k].b == 255,
+                  (std::string("the game's speedometer stays (only the pit board hidden) ") + kWhen[k]).c_str());
         }
         std::string log;
         FILE* in = _wfsopen((dir + L"MXS_REMASTERED.log").c_str(), L"rb", _SH_DENYNO);
@@ -2231,7 +2288,9 @@ int main(int argc, char** argv)
                 log.append(buffer, got);
             fclose(in);
         }
-        Check(log.find("hud: hiding the game's HUD while riding") != std::string::npos, "the log says the HUD is hidden");
+        Check(log.find("hud: hiding the game's pit board while riding") != std::string::npos, "the log says the pit board is hidden");
+        Check(log.find("is the game's pit board") != std::string::npos && log.find("is the game's speedometer's dial") != std::string::npos,
+              "the pit board and the speedometer's dial are known by their pictures");
         if (hudEsc) {
             Check(log.find("isn't open after all (nothing of a menu came up") != std::string::npos, "the log says that Esc opened no menu");
             Check(log.find("learnt a page of the game's menu") == std::string::npos, "nothing learnt as the menu");

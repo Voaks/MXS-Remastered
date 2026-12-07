@@ -428,7 +428,8 @@ std::vector<TunableValue> Tunables(const Config& c)
         { L"Weather",   L"LeafFall",             c.leafFall },
         { L"Weather",   L"LeafWind",             c.leafWind },
         { L"Weather",   L"LeafRoost",            c.leafRoost },
-        { L"Other",     L"HideHud",              c.hideHud ? 1.0 : 0.0 },
+        { L"Other",     L"HidePitBoard",         c.hidePitBoard ? 1.0 : 0.0 },
+        { L"Other",     L"HideGameSpeedometer",  c.hideGameSpeedo ? 1.0 : 0.0 },
         { L"Other",     L"HideCursor",           c.hideCursor ? 1.0 : 0.0 },
         { L"Other",     L"DabIndicator",         c.dabIndicator ? 1.0 : 0.0 },
         { L"Other",     L"LapTimer",             c.lapTimer ? 1.0 : 0.0 },
@@ -687,7 +688,8 @@ void CopyTunables(const Config& from, Config& to)
     to.motionBlur           = from.motionBlur;
     to.depthOfField         = from.depthOfField;
     to.dofFocus             = from.dofFocus;
-    to.hideHud              = from.hideHud;
+    to.hidePitBoard         = from.hidePitBoard;
+    to.hideGameSpeedo       = from.hideGameSpeedo;
     to.hideCursor           = from.hideCursor;
     to.dabIndicator         = from.dabIndicator;
     to.lapTimer             = from.lapTimer;
@@ -1111,7 +1113,10 @@ Config ParseConfig(const Config& base)
     c.motionBlur       = ReadDouble(L"Graphics", L"MotionBlur", c.motionBlur);
     c.depthOfField     = ReadDouble(L"Graphics", L"DepthOfField", c.depthOfField);
     c.dofFocus         = ReadDouble(L"Graphics", L"DofFocus", c.dofFocus);
-    c.hideHud          = ReadInt(L"Other", L"HideHud", c.hideHud) != 0;
+    // (HideHud, from before: the whole HUD - both of these.)
+    const bool oldHideHud = ReadInt(L"Other", L"HideHud", 0) != 0;
+    c.hidePitBoard     = ReadInt(L"Other", L"HidePitBoard", oldHideHud || c.hidePitBoard) != 0;
+    c.hideGameSpeedo   = ReadInt(L"Other", L"HideGameSpeedometer", oldHideHud || c.hideGameSpeedo) != 0;
     c.hideCursor       = ReadInt(L"Other", L"HideCursor", c.hideCursor) != 0;
     c.dabIndicator     = ReadInt(L"Other", L"DabIndicator", c.dabIndicator) != 0;
     c.lapTimer         = ReadInt(L"Other", L"LapTimer", c.lapTimer) != 0;

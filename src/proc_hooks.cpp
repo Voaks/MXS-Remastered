@@ -244,6 +244,8 @@ bool   g_adding = false;                     // glBlendFunc's destination GL_ONE
 std::unordered_set<unsigned long long> g_hazeTextures;
 // The see-through draws' pictures read once (SoftPicture): 1 soft all over (haze, smoke), 2 with solid parts.
 std::unordered_map<GLuint, int> g_pictureKinds;
+// The flat draws' pictures read once (HudPictureOf): which of the game's HUD pictures each is (HudPicture).
+std::unordered_map<GLuint, int> g_hudPictures;
 unsigned long long HazeKey(GLuint program, GLuint texture, int count)
 {
     return static_cast<unsigned long long>(texture) << 32 | (static_cast<unsigned long long>(program) & 0xFFFFu) << 16 |
@@ -955,7 +957,7 @@ void NoteSceneMatrix(GLuint program, GLint location, GLsizei count, GLboolean tr
     }
     if (!isModelview) {
         // A flat projection (the HUD's): where its draws land on screen (LeaveOutGameOverlay).
-        if (GetConfig().hideCursor) {
+        if (GetConfig().hideCursor || GetConfig().hidePitBoard || GetConfig().hideGameSpeedo) {
             AcquireSRWLockShared(&g_lock);
             const auto name = g_uniforms.find(UniformKey(program, location));
             const bool projection = name != g_uniforms.end() && name->second.find("proj") != std::string::npos;
@@ -1048,15 +1050,15 @@ bool IsGameFlare()
     return true;
 }
 
-// ---- The game's HUD and cursor while riding (Config::hideHud / hideCursor) -----------------
+// ---- The game's HUD parts and cursor while riding (Config::hidePitBoard / hideGameSpeedo / hideCursor)
 // The HUD is what's drawn flat over this frame's 3D scene (FlatDrawReason), on screen, up to the
-// swap; frames with no 3D scene are the game's menus and are never touched. The game's cursor,
+// swap; frames with no 3D scene are the game's menus and are never touched. Its pit board and its
+// speedometer are told apart from the rest of it by their pictures (GameHudPart). The game's cursor,
 // if it draws one of its own, is the flat draw whose place on screen follows the mouse: learnt
 // while the mouse moves (in the menus too), by its program, texture, size and vertex count. When
 // and for how long they're hidden is overlay.cpp's (HideGameOverlayNow).
 std::atomic<bool> g_sceneOnScreen{ false };
 int  g_hudSkipped = 0, g_cursorSkipped = 0;  // this frame
-bool g_loggedHudHidden = false;
 
 struct CursorTrack {
     unsigned long long signature = 0;
@@ -1381,11 +1383,18 @@ void UpdateGameMenu()
     m.frameDraws.clear();
 }
 
-// Whether to leave this draw out: the HUD or the game's cursor, while riding with them hidden.
+// Which part of the game's HUD this flat draw is: 1 its pit board, 2 its speedometer, 0 neither.
+int GameHudPart(const DrawCall& draw);
+bool GameHudPartSeen(int part);
+const char* const kHudPartNames[3] = { "", "pit board", "speedometer" };
+bool g_loggedPartHidden[3] = {};
+
+// Whether to leave this draw out: a part of the HUD or the game's cursor, while riding with them hidden.
 bool LeaveOutGameOverlay(const DrawCall& draw)
 {
     const Config& cfg = GetConfig();
-    if (!cfg.hideHud && !cfg.hideCursor)
+    const bool parts = cfg.hidePitBoard || cfg.hideGameSpeedo;
+    if (!parts && !cfg.hideCursor)
         return false;
     const char* flat = FlatDrawReason();
     if (!flat)
@@ -1399,13 +1408,15 @@ bool LeaveOutGameOverlay(const DrawCall& draw)
         return false;  // the game's menus (no 3D scene), into a texture of its own, or the lens flare
     if (g_gameMenu.frameDraws.size() < 4096)
         g_gameMenu.frameDraws.push_back(FlatDrawKey(draw));
-    if (cfg.hideHud && HideGameOverlayNow(false)) {
+    const int part = parts ? GameHudPart(draw) : 0;
+    if (part && (part == 1 ? cfg.hidePitBoard : cfg.hideGameSpeedo) && HideGameOverlayNow(false)) {
         ++g_hudSkipped;
-        if (!g_loggedHudHidden) {
-            g_loggedHudHidden = true;
-            Log("hud: hiding the game's HUD while riding (first HUD draw: program %u, %s)", g_program, flat);
+        if (!g_loggedPartHidden[part]) {
+            g_loggedPartHidden[part] = true;
+            Log("hud: hiding the game's %s while riding (first draw: program %u, texture %u)", kHudPartNames[part], g_program,
+                g_boundTextures[0]);
         }
-        DumpCall("^ SKIPPED  the game's HUD (%s)", flat);
+        DumpCall("^ SKIPPED  the game's %s (%s)", kHudPartNames[part], flat);
         return true;
     }
     if (placed && g_cursorSignature && signature == g_cursorSignature && HideGameOverlayNow(true)) {
@@ -7537,6 +7548,9 @@ void NoteTexturesDeleted(int n, const unsigned int* textures)
     if (textures && !g_pictureKinds.empty())
         for (int i = 0; i < n; ++i)
             g_pictureKinds.erase(textures[i]);
+    if (textures && !g_hudPictures.empty())
+        for (int i = 0; i < n; ++i)
+            g_hudPictures.erase(textures[i]);
     if (g_hazeTextures.empty() || !textures)
         return;
     for (int i = 0; i < n; ++i)
@@ -8293,6 +8307,347 @@ bool SoftPicture()
         real_glActiveTexture(kTexture0Unit + g_activeUnit);
     return kind == 1;
 }
+
+namespace {
+// ---- The game's pit board and speedometer (Config::hidePitBoard / hideGameSpeedo) ----------------
+// The game draws its whole HUD with one program, as it draws its other flat things. Its pit board and
+// its speedometer are pictures of its own (!@pitboard.png, !@tach.png - the dial - and !@shifter.png -
+// the gear, from zzzz.saf, 256 x 256 each): known by their alpha, read once a texture (HudPictureOf),
+// matched with the game's own (16 x 16 cells' averages, every other texel; upside down too). What's
+// written on them (the board's numbers, the speed) has a picture of its own (the game's font): told by
+// where it lands - most of it inside where the board or the dial and gear were drawn lately
+// (g_hudAreas, from what the game handed over for the draws: FlatDrawBox).
+enum HudPicture { kHudOther = 0, kHudPitBoard = 1, kHudTach = 2, kHudShifter = 3 };
+constexpr unsigned char kPitBoardAlpha[256] = {
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    0,0,0,4,77,96,96,96,96,96,96,96,96,96,54,0,
+    63,98,162,211,220,235,255,255,255,255,255,255,255,203,169,109,
+    255,255,255,255,235,230,255,255,255,255,255,255,255,141,31,233,
+    155,144,203,216,127,255,255,255,255,255,255,255,255,210,0,218,
+    0,0,64,184,156,255,255,255,255,255,255,255,255,255,117,226,
+    0,0,64,255,255,255,255,255,255,255,255,255,255,255,255,255,
+    0,0,64,255,255,255,255,255,255,255,255,255,255,255,255,255,
+    0,0,64,255,255,255,255,255,255,255,255,255,255,255,255,254,
+    0,0,24,250,255,255,255,255,255,255,255,255,255,255,255,201,
+    0,0,0,90,234,255,255,255,255,255,255,255,255,255,210,42,
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+};
+constexpr unsigned char kTachAlpha[256] = {
+    0,0,0,0,15,97,62,96,96,60,100,15,0,0,0,0,
+    0,0,0,111,50,45,21,30,37,19,46,52,114,0,0,0,
+    0,7,57,36,69,0,0,28,34,0,30,59,39,58,9,0,
+    0,48,124,0,60,0,0,0,0,0,37,60,9,121,49,0,
+    28,44,0,0,0,0,0,0,0,0,0,0,0,0,47,31,
+    54,91,92,0,0,0,0,0,0,0,0,0,12,73,112,54,
+    49,0,8,0,0,0,0,0,0,0,0,0,10,30,10,53,
+    161,14,0,0,0,0,0,0,0,0,0,0,0,0,7,162,
+    35,10,18,0,0,0,0,0,0,0,0,0,0,22,20,32,
+    162,48,34,0,0,0,0,0,0,0,0,0,0,70,76,167,
+    33,0,0,0,0,0,0,0,0,0,0,0,0,0,0,34,
+    16,173,0,0,0,0,0,0,0,0,0,0,0,0,169,20,
+    0,38,20,1,0,0,0,0,0,0,0,0,0,22,39,0,
+    0,0,142,27,0,0,0,0,0,0,0,0,20,152,0,0,
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+};
+constexpr unsigned char kShifterAlpha[256] = {
+    0,57,143,102,4,0,24,129,129,24,0,4,102,143,57,0,
+    63,251,255,255,155,12,223,255,255,223,12,155,255,255,251,63,
+    154,255,255,255,250,79,255,255,255,255,79,250,255,255,255,154,
+    121,255,255,255,216,40,254,255,255,254,40,216,255,255,255,121,
+    8,165,251,215,50,0,104,239,239,104,0,50,215,251,165,8,
+    0,8,60,28,0,0,0,48,48,0,0,0,28,60,8,0,
+    27,221,255,250,93,0,167,255,255,167,0,93,250,255,221,27,
+    141,255,255,255,237,62,255,255,255,255,62,237,255,255,255,141,
+    145,255,255,255,240,66,255,255,255,255,66,240,255,255,255,145,
+    33,230,255,254,105,2,181,255,255,181,2,105,254,255,230,33,
+    0,14,80,39,0,0,2,65,65,2,0,0,39,80,14,0,
+    8,165,251,215,50,0,104,239,239,104,0,50,215,251,165,8,
+    121,255,255,255,216,40,254,255,255,254,40,216,255,255,255,121,
+    154,255,255,255,250,79,255,255,255,255,79,250,255,255,255,154,
+    63,251,255,255,155,12,223,255,255,223,12,155,255,255,251,63,
+    0,57,143,102,4,0,24,129,129,24,0,4,102,143,57,0
+};
+constexpr double kHudPictureOff = 12.0;  // (alpha on average, of 255: the game's own reads ~0 off)
+bool g_hudPartSeen[3] = {};  // (its picture drawn since the game started: the status line)
+
+int HudPictureOf(GLuint texture)
+{
+    if (texture == 0 || !real_glActiveTexture)
+        return kHudOther;
+    const auto known = g_hudPictures.find(texture);
+    if (known != g_hudPictures.end())
+        return known->second;
+    if (g_hudPictures.size() > 4096)
+        g_hudPictures.clear();
+    int& kind = g_hudPictures[texture];
+    kind = kHudOther;
+    using PFN_GetTexLevelParameteriv = void(APIENTRY*)(GLenum, GLint, GLenum, GLint*);
+    using PFN_GetTexImage = void(APIENTRY*)(GLenum, GLint, GLenum, GLenum, void*);
+    using PFN_BindBuffer = void(APIENTRY*)(GLenum, GLuint);
+    static const auto getLevel = reinterpret_cast<PFN_GetTexLevelParameteriv>(GetRealGLFunction("glGetTexLevelParameteriv"));
+    static const auto getImage = reinterpret_cast<PFN_GetTexImage>(GetRealGLFunction("glGetTexImage"));
+    static const auto bindBuffer = reinterpret_cast<PFN_BindBuffer>(GetRealGLFunction("glBindBuffer"));
+    if (!real_glGetIntegerv)
+        real_glGetIntegerv = reinterpret_cast<PFN_GetIntegerv>(GetRealGLFunction("glGetIntegerv"));
+    if (!getLevel || !getImage || !bindBuffer || !real_glGetIntegerv)
+        return kind;
+    if (g_activeUnit != 0)
+        real_glActiveTexture(kTexture0Unit);
+    GLint width = 0, height = 0;
+    getLevel(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &width);
+    getLevel(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &height);
+    if (width == 256 && height == 256) {
+        constexpr GLenum kPackBufferBinding = 0x88ED, kPackBuffer = 0x88EB, kPackAlignment = 0x0D05, kPackRowLength = 0x0D02,
+                         kPackSkipRows = 0x0D03, kPackSkipPixels = 0x0D04;
+        GLint pack = 0, alignment = 4, rowLength = 0, skipRows = 0, skipPixels = 0;
+        real_glGetIntegerv(kPackBufferBinding, &pack);
+        real_glGetIntegerv(kPackAlignment, &alignment);
+        real_glGetIntegerv(kPackRowLength, &rowLength);
+        real_glGetIntegerv(kPackSkipRows, &skipRows);
+        real_glGetIntegerv(kPackSkipPixels, &skipPixels);
+        if (pack)
+            bindBuffer(kPackBuffer, 0);
+        if (rowLength == 0 && skipRows == 0 && skipPixels == 0) {  // (packed as read: anything else, left alone)
+            std::vector<unsigned char> rgba(256u * 256u * 4u);
+            getImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+            int cells[256];
+            for (int cy = 0; cy < 16; ++cy)
+                for (int cx = 0; cx < 16; ++cx) {
+                    int sum = 0;
+                    for (int y = 0; y < 16; y += 2)
+                        for (int x = 0; x < 16; x += 2)
+                            sum += rgba[((static_cast<size_t>(cy) * 16 + y) * 256 + cx * 16 + x) * 4 + 3];
+                    cells[cy * 16 + cx] = sum / 64;
+                }
+            const unsigned char* const pictures[3] = { kPitBoardAlpha, kTachAlpha, kShifterAlpha };
+            double best = 1e9;
+            int bestKind = kHudOther;
+            for (int k = 0; k < 3; ++k)
+                for (int flip = 0; flip < 2; ++flip) {
+                    double off = 0.0;
+                    for (int c = 0; c < 256; ++c) {
+                        const int row = flip ? 15 - c / 16 : c / 16;
+                        off += std::abs(cells[c] - static_cast<int>(pictures[k][row * 16 + c % 16]));
+                    }
+                    off /= 256.0;
+                    if (off < best) {
+                        best = off;
+                        bestKind = k + 1;
+                    }
+                }
+            static const char* const names[4] = { "", "pit board", "speedometer's dial", "speedometer's gear" };
+            if (best <= kHudPictureOff) {
+                kind = bestKind;
+                Log("hud: picture %u is the game's %s (alpha %.1f off its own)", texture, names[bestKind], best);
+            } else {
+                static int told = 0;  // (a few of the others: a custom HUD's would show here)
+                if (told < 12) {
+                    ++told;
+                    Log("hud: a 256 x 256 HUD picture %u, not the game's pit board or speedometer (nearest: its %s, alpha %.1f off)",
+                        texture, names[bestKind], best);
+                }
+            }
+        }
+        if (pack)
+            bindBuffer(kPackBuffer, static_cast<GLuint>(pack));
+    }
+    if (g_activeUnit != 0)
+        real_glActiveTexture(kTexture0Unit + g_activeUnit);
+    return kind;
+}
+
+// Where the flat draw about to be made lands on screen (its box, -1..1 each way: x0 y0 x1 y1), from
+// what the game handed over for it (g_streamCopies), or its buffers read back once if they're not
+// rewritten while running. False: not measurable.
+bool FlatDrawBox(const DrawCall& draw, float box[4])
+{
+    if (draw.count <= 0 || draw.count > 65536)
+        return false;
+    using PFN_GetAttribLocationFn = GLint(APIENTRY*)(GLuint program, const char* name);
+    static PFN_GetAttribLocationFn attribLocation =
+        reinterpret_cast<PFN_GetAttribLocationFn>(GetRealGLFunction("glGetAttribLocation"));
+    static std::unordered_map<GLuint, GLint> positionOf;  // program -> its vattr_position
+    auto position = positionOf.find(g_program);
+    if (position == positionOf.end()) {
+        const GLint location = attribLocation ? attribLocation(g_program, "vattr_position") : -1;
+        position = positionOf.emplace(g_program, location >= 0 ? location : 0).first;
+    }
+    const auto pointer = g_vaoAttribs.find(static_cast<unsigned long long>(g_vao) << 4 | static_cast<unsigned>(position->second));
+    if (pointer == g_vaoAttribs.end() || pointer->second.buffer == 0 || pointer->second.type != GL_FLOAT || pointer->second.size < 2)
+        return false;
+    const AttribPointer& a = pointer->second;
+    // A buffer's bytes known as they are now: [lo, hi) of data.
+    struct Bytes { const unsigned char* data = nullptr; size_t lo = 0, hi = 0; };
+    const auto BytesOf = [](GLuint buffer, Bytes& b) {
+        const auto copy = g_streamCopies.find(buffer);
+        if (copy != g_streamCopies.end()) {
+            b.data = copy->second.bytes.data();
+            b.lo = copy->second.known[0];
+            b.hi = copy->second.known[1];
+            return b.lo < b.hi;
+        }
+        if (Streamed(buffer))
+            return false;  // (rewritten while running, and not as handed over: not read back every time)
+        const std::vector<unsigned char>* contents = BufferContents(buffer);
+        if (!contents || contents->empty())
+            return false;
+        b.data = contents->data();
+        b.lo = 0;
+        b.hi = contents->size();
+        return true;
+    };
+    Bytes vertices, indices;
+    if (!BytesOf(a.buffer, vertices))
+        return false;
+    size_t width = 0, start = 0;
+    if (draw.kind != DrawCall::Arrays) {
+        const auto element = g_elementBuffers.find(g_vao);
+        if (element == g_elementBuffers.end() || element->second == 0 || !BytesOf(element->second, indices))
+            return false;
+        width = draw.type == GL_UNSIGNED_BYTE ? 1 : draw.type == GL_UNSIGNED_SHORT ? 2 : draw.type == GL_UNSIGNED_INT ? 4 : 0;
+        start = reinterpret_cast<uintptr_t>(draw.indices);
+        if (width == 0 || start < indices.lo || start + static_cast<size_t>(draw.count) * width > indices.hi)
+            return false;
+    }
+    // Its u_modelview and flat projection (none known: as they come).
+    static const GLfloat identity[16] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
+    const auto mv = g_programModelview.find(g_program);
+    const GLfloat* m = mv != g_programModelview.end() && mv->second.location >= 0 ? mv->second.raw : identity;
+    const auto flat = g_flatProjection.find(g_program);
+    const GLfloat* p = flat != g_flatProjection.end() ? flat->second.value : identity;
+    const size_t stride = a.stride > 0 ? static_cast<size_t>(a.stride) : static_cast<size_t>(a.size) * 4;
+    const size_t bytes = a.size >= 3 ? 12 : 8;
+    bool any = false;
+    for (int i = 0; i < draw.count; ++i) {
+        size_t index = static_cast<size_t>(draw.first) + static_cast<size_t>(i);
+        if (width) {
+            const unsigned char* at = indices.data + start + static_cast<size_t>(i) * width;
+            index = width == 1 ? at[0] : width == 2 ? static_cast<size_t>(at[0]) | static_cast<size_t>(at[1]) << 8
+                                                    : static_cast<size_t>(at[0]) | static_cast<size_t>(at[1]) << 8 |
+                                                          static_cast<size_t>(at[2]) << 16 | static_cast<size_t>(at[3]) << 24;
+        }
+        const size_t at = a.offset + index * stride;
+        if (at < vertices.lo || at + bytes > vertices.hi)
+            return false;
+        float v[3] = { 0, 0, 0 };
+        std::memcpy(v, vertices.data + at, bytes);
+        float e[4], c[4];
+        for (int r = 0; r < 4; ++r)
+            e[r] = m[r] * v[0] + m[4 + r] * v[1] + m[8 + r] * v[2] + m[12 + r];
+        for (int r = 0; r < 4; ++r)
+            c[r] = p[r] * e[0] + p[4 + r] * e[1] + p[8 + r] * e[2] + p[12 + r] * e[3];
+        if (!(std::fabs(c[3]) > 1e-6f))
+            return false;
+        const float x = c[0] / c[3], y = c[1] / c[3];
+        if (!std::isfinite(x) || !std::isfinite(y))
+            return false;
+        box[0] = any ? std::fmin(box[0], x) : x;
+        box[1] = any ? std::fmin(box[1], y) : y;
+        box[2] = any ? std::fmax(box[2], x) : x;
+        box[3] = any ? std::fmax(box[3], y) : y;
+        any = true;
+    }
+    return any;
+}
+
+// Where the pit board (0) and the speedometer - its dial and gear together (1) - were drawn lately: all
+// of where they were over this window of frames and the one before (the dial may be drawn in part, with
+// the revs; the board slides in and out).
+struct HudArea {
+    float now[4] = {}, before[4] = {};
+    bool  haveNow = false, haveBefore = false;
+};
+HudArea  g_hudAreas[2];
+unsigned g_hudAreaWindow = 0;  // the frame this window started
+constexpr unsigned kHudAreaFrames = 120;
+
+void GrowBox(float into[4], bool& have, const float box[4])
+{
+    if (!have) {
+        std::copy(box, box + 4, into);
+        have = true;
+        return;
+    }
+    into[0] = std::fmin(into[0], box[0]);
+    into[1] = std::fmin(into[1], box[1]);
+    into[2] = std::fmax(into[2], box[2]);
+    into[3] = std::fmax(into[3], box[3]);
+}
+
+// How much of box lies inside where the part was drawn lately (0..1; a box with no size: its middle in it).
+float InsideHudArea(const HudArea& area, const float box[4])
+{
+    float where[4];
+    bool have = false;
+    if (area.haveNow)
+        GrowBox(where, have, area.now);
+    if (area.haveBefore)
+        GrowBox(where, have, area.before);
+    if (!have)
+        return 0.0f;
+    // (A little past its edges: text set right at the board's edge.)
+    const float padX = 0.03f * (where[2] - where[0]), padY = 0.03f * (where[3] - where[1]);
+    where[0] -= padX;
+    where[2] += padX;
+    where[1] -= padY;
+    where[3] += padY;
+    const float w = box[2] - box[0], h = box[3] - box[1];
+    if (w <= 1e-6f || h <= 1e-6f) {
+        const float x = 0.5f * (box[0] + box[2]), y = 0.5f * (box[1] + box[3]);
+        return x >= where[0] && x <= where[2] && y >= where[1] && y <= where[3] ? 1.0f : 0.0f;
+    }
+    const float iw = std::fmin(box[2], where[2]) - std::fmax(box[0], where[0]);
+    const float ih = std::fmin(box[3], where[3]) - std::fmax(box[1], where[1]);
+    return iw > 0 && ih > 0 ? iw * ih / (w * h) : 0.0f;
+}
+
+int GameHudPart(const DrawCall& draw)
+{
+    if (g_frameNumber - g_hudAreaWindow >= kHudAreaFrames) {
+        g_hudAreaWindow = g_frameNumber;
+        for (HudArea& area : g_hudAreas) {
+            std::copy(area.now, area.now + 4, area.before);
+            area.haveBefore = area.haveNow;
+            area.haveNow = false;
+        }
+    }
+    const int picture = HudPictureOf(g_boundTextures[0]);
+    float box[4] = {};
+    if (picture != kHudOther) {
+        const int part = picture == kHudPitBoard ? 0 : 1;
+        g_hudPartSeen[part + 1] = true;
+        if (FlatDrawBox(draw, box))
+            GrowBox(g_hudAreas[part].now, g_hudAreas[part].haveNow, box);
+        if (IsDumping())
+            DumpCall("^ HUD  the game's %s picture (texture %u), drawn at %.2f,%.2f..%.2f,%.2f", part == 0 ? "pit board" : "speedometer",
+                     g_boundTextures[0], box[0], box[1], box[2], box[3]);
+        return part + 1;
+    }
+    const bool anyArea = g_hudAreas[0].haveNow || g_hudAreas[0].haveBefore || g_hudAreas[1].haveNow || g_hudAreas[1].haveBefore;
+    if (!anyArea || !FlatDrawBox(draw, box))
+        return 0;
+    // (Most of it inside: text written on it. A draw of many texts, a few of them on it, isn't.)
+    constexpr float kMostly = 0.6f;
+    int part = 0;
+    for (int k = 0; k < 2 && !part; ++k)
+        if (InsideHudArea(g_hudAreas[k], box) >= kMostly)
+            part = k + 1;
+    if (IsDumping())
+        DumpCall("^ HUD  a draw (texture %u) at %.2f,%.2f..%.2f,%.2f: %s", g_boundTextures[0], box[0], box[1], box[2], box[3],
+                 part == 1 ? "on the pit board" : part == 2 ? "on the speedometer" : "neither the pit board nor the speedometer");
+    return part;
+}
+
+bool GameHudPartSeen(int part)
+{
+    return part >= 1 && part <= 2 && g_hudPartSeen[part];
+}
+}  // namespace
 
 void KeepSeeThrough(const DrawCall& draw)
 {
@@ -9171,7 +9526,7 @@ bool EndShaderFrame()
     // The game's HUD and cursor (LeaveOutGameOverlay): this frame's 3D scene, and the cursor.
     if (IsDumping() && (g_hudSkipped || g_cursorSkipped))
         Log("  hud: %d HUD draw(s) and %d cursor draw(s) left out", g_hudSkipped, g_cursorSkipped);
-    if (GetConfig().hideHud || GetConfig().hideCursor)
+    if (GetConfig().hidePitBoard || GetConfig().hideGameSpeedo || GetConfig().hideCursor)
         UpdateGameMenu();
     else
         g_gameMenu.open = false;
@@ -9213,12 +9568,16 @@ bool GameMenuPageShown()
 const char* GameOverlayStatusText()
 {
     const Config& cfg = GetConfig();
-    if (!cfg.hideHud && !cfg.hideCursor)
+    if (!cfg.hidePitBoard && !cfg.hideGameSpeedo && !cfg.hideCursor)
         return "";
     static char text[200];
-    const char* hud = !cfg.hideHud ? ""
-                    : g_gameMenu.open ? "HUD: SHOWN WITH THE GAME'S MENU"
-                    : g_loggedHudHidden ? "HUD: HIDDEN WHILE RIDING, SHOWN WITH THE GAME'S MENU" : "HUD: HIDDEN ONCE YOU RIDE";
+    // (Which of them: the pit board, the speedometer or both. "Not seen": its picture not drawn yet.)
+    const bool both = cfg.hidePitBoard && cfg.hideGameSpeedo;
+    const char* what = both ? "PIT BOARD + SPEEDOMETER" : cfg.hidePitBoard ? "PIT BOARD" : "SPEEDOMETER";
+    const bool seen = (cfg.hidePitBoard && GameHudPartSeen(1)) || (cfg.hideGameSpeedo && GameHudPartSeen(2));
+    char hud[96] = "";
+    if (cfg.hidePitBoard || cfg.hideGameSpeedo)
+        snprintf(hud, sizeof hud, "%s: %s", what, g_gameMenu.open ? "SHOWN WITH THE GAME'S MENU" : seen ? "HIDDEN WHILE RIDING" : "NOT SEEN YET");
     const char* cursor = !cfg.hideCursor ? ""
                        : g_cursorSignature ? "CURSOR: FOUND, HIDDEN WHILE RIDING (MOVE THE MOUSE TO SHOW IT)"
                                            : "CURSOR: HIDDEN WHILE RIDING (MOVE THE MOUSE TO SHOW IT)";
