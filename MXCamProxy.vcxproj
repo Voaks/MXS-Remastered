@@ -100,6 +100,7 @@
     <ClCompile Include="src\brake.cpp" />
     <ClCompile Include="src\thunder.cpp" />
     <ClCompile Include="src\setups.cpp" />
+    <ClCompile Include="src\skins.cpp" />
     <ClCompile Include="src\dab.cpp" />
     <ClCompile Include="src\gamelog.cpp" />
     <ClCompile Include="src\laptimer.cpp" />
@@ -131,6 +132,7 @@
     <ClInclude Include="src\brake.h" />
     <ClInclude Include="src\thunder.h" />
     <ClInclude Include="src\setups.h" />
+    <ClInclude Include="src\skins.h" />
     <ClInclude Include="src\lightning_sounds.h" />
     <ClInclude Include="src\rain_sound.h" />
     <ClInclude Include="src\snow_sound.h" />

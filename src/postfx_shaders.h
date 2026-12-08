@@ -202,9 +202,9 @@ uniform float u_ultra;          // Config::dirtTexture hardpack: the ground's de
 // pixel's offset from it, and a pattern's phase can't be taken from that: it jumped at every wrap,
 // the whole ground's texture changing under you every 20 m. Each pattern's phase at the camera's
 // true position comes from the CPU instead, in double precision, as its whole part and fraction.
-uniform float u_freq[23];
-uniform vec3  u_phaseI[23];
-uniform vec3  u_phaseF[23];
+uniform float u_freq[24];
+uniform vec3  u_phaseI[24];
+uniform vec3  u_phaseF[24];
 uniform float u_haveTerrain;
 uniform sampler2D u_markMap;    // tire marks on the ground (see postfx.cpp: TireMarks)
 uniform float u_marks;          // 0 = off
@@ -300,6 +300,13 @@ uniform float u_flash;          // WEATHER: how bright the lightning's flash is 
 uniform vec3  u_flashDir;       // world: toward the cloud it lit (above the strike)
 uniform float u_flashSpread;    // how tightly the lit cloud gathers round it (more: a far strike's, smaller)
 uniform vec3  u_flashColour;    // its light (a cold white)
+)GLSL" R"GLSL(
+uniform sampler2DArray u_realTex;  // EXPERIMENTAL dirt (postfx.cpp MakeExpDirt): layer 0 realistic, 1 loose; normal xy, height (1 the top), tone
+uniform float u_real;           // Config::realDirt 0..1 (0: off)
+uniform float u_realDepth;      // Config::dirtDepth 0..1: how deep its relief reads (parallax; 0 flat)
+uniform float u_loose;          // Config::looseDirt 0..1: loose clumps on steep faces (0: off)
+uniform float u_tread;          // Config::treadPrints: 1 the knobs' prints in the ruts
+uniform float u_sunLook;        // Config::sunLight 0..1 (by the daylight): the sunlit warmer, the shade cooler and deeper (0: off)
 
 // 1 = lit, 0 = in the shadow of something the sun's view saw first. 3 x 3 hardware-filtered
 // taps for soft edges; fades out at the edge of the map.
@@ -465,9 +472,9 @@ vec2 LightAt(vec2 uv, float z)
 const int kPatternDirt = 0, kPatternDirtFine = 1, kPatternClods = 2, kPatternPatches = 3, kPatternPatchesWide = 4,
           kPatternRutFloor = 5, kPatternRutClods = 6, kPatternRutCrumbs = 7, kPatternDrifts = 8, kPatternDriftsFine = 9,
           kPatternSnow = 10, kPatternPuddles = 11, kPatternPuddlesFine = 12, kPatternRipples = 13,
-          kPatternSnowLumps = 14, kPatternSnowRipples = 15, kPatternSnowGrain = 16, kPatternSpare17 = 17,
-          kPatternSpare18 = 18, kPatternSpare19 = 19, kPatternTillLumps = 20, kPatternLeaves = 21,
-          kPatternLeavesB = 22;
+          kPatternSnowLumps = 14, kPatternSnowRipples = 15, kPatternSnowGrain = 16, kPatternReal = 17,
+          kPatternRealWide = 18, kPatternLoose = 19, kPatternTillLumps = 20, kPatternLeaves = 21,
+          kPatternLeavesB = 22, kPatternTread = 23;
 
 // wp (the shader's world position: the wrapped camera plus the pixel's offset) times pattern k's
 // frequency: its fraction-carrying part, small and exact - the pixel's offset scaled, plus the
@@ -726,6 +733,190 @@ float ValueNoise(vec3 p)
     return mix(mix(a, b, f.y), mix(c, d, f.y), f.z);
 }
 )GLSL" R"GLSL(
+// ---- EXPERIMENTAL (GRAPHICS > EXPERIMENTAL SETTINGS) -----------------------------------------------------
+// Realistic dirt (u_real): the dirt up close as a photo of a track has it - grit, pebbles half sunk in firm soil, a
+// few stones (postfx.cpp MakeRealDirtTexture) - on the ground's top face, near (~0.6 m a tile) and wide (~2.3 m:
+// everything nearly four times the size, small stones and clods further out), lit by the sun with the tiny shadows
+// each stone casts and the dark of the gaps between them. Dirt depth (u_realDepth): the near one read where the
+// eye's ray meets that relief (parallax), so the pebbles stand up out of the ground. Loose dirt on slopes (u_loose):
+// a heap of clods and crumbs over steep faces (berms, jump faces; postfx.cpp MakeLooseDirtTexture). Only on the dirt.
+// Both go by the ground's smooth normal (BroadNormal), not its triangles': by those, where they lay and which way their
+// texture ran broke off along the triangles' edges, out of line with the berm.
+
+// The realistic dirt's texel (NoTile, as the detail's: no tiling showing), its two picks blended by height.
+vec4 RealRead(vec2 uv, vec2 gx, vec2 gy, NoTile v)
+{
+    vec4 a = textureGrad(u_realTex, vec3(uv + v.a, 0.0), gx, gy);
+    vec4 b = textureGrad(u_realTex, vec3(uv + v.b, 0.0), gx, gy);
+    return mix(a, b, smoothstep(0.2, 0.8, v.t - 0.2 * (a.b - b.b)));
+}
+
+// One scale of it (pattern k) at wp, on the top face: the texel the eye sees there - with depth (game units from the
+// relief's top to its bottom; 0: flat), where the eye's ray meets the relief, the ground's own level its middle - and
+// lit: how much of the sun gets past the relief toward it (shadow: that relief's height, game units; 0: not asked).
+vec4 RealLayer(vec3 wp, vec3 dwx, vec3 dwy, vec3 n, vec3 dir, int k, float depth, float shadow, out float lit)
+{
+    float s = u_freq[k];
+    vec2 uv = PatternPos(wp, k).xz;
+    vec2 gx = dwx.xz * s, gy = dwy.xz * s;
+    NoTile v = NoTileAt(wp, k);
+    if (depth > 0.0) {
+        // (Along the ray from the relief's top down to its bottom: texture units over the whole height. Marched over
+        // the one of NoTile's two picks that counts most here (one read a step, not two: the march was most of the
+        // cost), in 4 steps looking down on it to 12 across it, then the crossing found between the last two.)
+        float facing = max(-dot(dir, n), 0.0);
+        vec2 full = dir.xz / max(facing, 0.4) * depth * s;
+        int steps = int(mix(12.0, 4.0, smoothstep(0.35, 0.9, facing)));
+        vec2 stepUv = full / float(steps);
+        float dh = 1.0 / float(steps);
+        vec2 pick = v.t < 0.5 ? v.a : v.b;
+        vec2 at = uv - full * 0.5;
+        float ray = 1.0;
+        float th = textureGrad(u_realTex, vec3(at + pick, 0.0), gx, gy).b;
+        vec2 prevAt = at;
+        float prevRay = ray, prevTh = th;
+        for (int i = 0; i < 12; ++i) {
+            if (i >= steps || th >= ray)
+                break;
+            prevAt = at;
+            prevRay = ray;
+            prevTh = th;
+            at += stepUv;
+            ray -= dh;
+            th = textureGrad(u_realTex, vec3(at + pick, 0.0), gx, gy).b;
+        }
+        float a0 = prevRay - prevTh, a1 = ray - th;
+        float f = a0 > 0.0 ? clamp(a0 / max(a0 - a1, 1e-4), 0.0, 1.0) : 0.0;
+        uv = mix(prevAt, at, f);
+    }
+    vec4 t = RealRead(uv, gx, gy, v);
+    lit = 1.0;
+    float ln = dot(u_lightWorld, n);
+    if (shadow > 0.0 && ln > 0.02) {
+        // Toward the sun, rising from the texel's own height: what stands higher than that ray shades it (softly).
+        vec2 toSun = u_lightWorld.xz / max(ln, 0.15) * shadow * s;  // (texture units, a whole height up)
+        float block = 0.0;
+        for (int i = 1; i <= 4; ++i) {
+            float rise = float(i) * 0.12;
+            float th = RealRead(uv + toSun * rise, gx, gy, v).b;
+            block = max(block, (th - (t.b + rise)) * 5.0);
+        }
+        lit = 1.0 - clamp(block, 0.0, 1.0);
+    }
+    return t;
+}
+
+// sun: how much of the sun reaches this bit of ground (the shadows'; 1 without them).
+vec3 RealDirt(vec3 c, vec3 wp, vec3 dwx, vec3 dwy, vec3 n, vec3 dir, float z, float mask, float sun)
+{
+    float m = u_metre;
+    float nearF = 1.0 - smoothstep(10.0 * m, 28.0 * m, z);
+    float wideF = 1.0 - smoothstep(35.0 * m, 80.0 * m, z);
+    mask *= smoothstep(0.45, 0.7, n.y) * wideF;  // (the top face: steep faces are loose dirt's)
+    if (mask < 0.004)
+        return c;
+    vec3 bump = vec3(0.0);
+    float tone = 0.0, height = 0.5, selfLit = 1.0, stone = 0.0;
+    if (nearF > 0.0) {
+        // (Its stones stand up to ~8 mm at 100%: about as tall as they really are. Deeper, the march smeared them.)
+        float depth = u_realDepth * 0.008 * m * (1.0 - smoothstep(4.0 * m, 10.0 * m, z));
+        float shadow = (0.007 + 0.006 * u_realDepth) * m * (1.0 - smoothstep(6.0 * m, 15.0 * m, z));
+        float lit;
+        vec4 t = RealLayer(wp, dwx, dwy, n, dir, kPatternReal, depth, shadow, lit);
+        vec2 g = t.rg * 2.0 - 1.0;
+        bump += vec3(g.x, 0.0, g.y) * nearF;
+        tone += (t.a - 0.5) * nearF;
+        height = mix(0.5, t.b, nearF);
+        selfLit = mix(1.0, lit, nearF);
+        stone = smoothstep(0.7, 0.9, t.a) * nearF;
+    }
+    {
+        float unused;
+        vec4 t = RealLayer(wp, dwx, dwy, n, dir, kPatternRealWide, 0.0, 0.0, unused);
+        vec2 g = t.rg * 2.0 - 1.0;
+        float f = wideF * 0.55;
+        bump += vec3(g.x, 0.0, g.y) * f;
+        tone += (t.a - 0.5) * f;
+    }
+    vec3 nd = normalize(n + bump * 1.7);
+    float direct = 0.9 * sun, ambient = 0.22;
+    float before = max(dot(n, u_lightWorld), 0.0) * direct + ambient;
+    float ao = mix(1.0, mix(0.72, 1.06, height), nearF);
+    float after = max(dot(nd, u_lightWorld), 0.0) * direct * selfLit + ambient * ao;
+    float shade = clamp(after / max(before, 1e-3), 0.3, 1.9);
+    vec3 lit = c * (shade * max(1.0 + tone * 1.1, 0.2));
+    // (The lighter stones a little greyer than the soil; warm where the sun catches a grain, cool in its shadow.)
+    lit = mix(lit, vec3(Luma(lit)) * vec3(1.03, 1.0, 0.96), stone * 0.45);
+    lit *= mix(vec3(0.94, 0.97, 1.05), vec3(1.04, 1.0, 0.95), clamp((shade - 0.6) / 0.8, 0.0, 1.0));
+    return mix(c, lit, mask);
+}
+
+// The loose dirt's texel (NoTile, as the others).
+vec4 LooseRead(vec2 uv, vec2 gx, vec2 gy, NoTile v)
+{
+    vec4 a = textureGrad(u_realTex, vec3(uv + v.a, 1.0), gx, gy);
+    vec4 b = textureGrad(u_realTex, vec3(uv + v.b, 1.0), gx, gy);
+    return mix(a, b, smoothstep(0.2, 0.8, v.t - 0.2 * (a.b - b.b)));
+}
+
+// n: the ground's smooth normal. On the faces of the world it faces (triplanar, by that normal: no seams), from about
+// 20 degrees steep, all of it from ~37; its edge broken up by the heap itself (its tall clods reach out onto the flat,
+// as loose dirt spills), and thinner in patches.
+vec3 LooseDirt(vec3 c, vec3 wp, vec3 dwx, vec3 dwy, vec3 n, float z, float mask, float sun)
+{
+    float m = u_metre;
+    float steep = 1.0 - n.y;
+    mask *= 1.0 - smoothstep(45.0 * m, 90.0 * m, z);
+    if (mask < 0.004 || steep < 0.02)
+        return c;
+    vec3 w = pow(abs(n), vec3(4.0));
+    w /= w.x + w.y + w.z;
+    float s = u_freq[kPatternLoose];
+    vec3 q = PatternPos(wp, kPatternLoose);
+    NoTile v = NoTileAt(wp, kPatternLoose);
+    vec4 t = vec4(0.0);
+    vec3 bump = vec3(0.0);
+    float used = 0.0;
+    if (w.y > 0.03) {
+        vec4 ty = LooseRead(q.xz, dwx.xz * s, dwy.xz * s, v);
+        vec2 g = ty.rg * 2.0 - 1.0;
+        bump += vec3(g.x, 0.0, g.y) * w.y;
+        t += ty * w.y;
+        used += w.y;
+    }
+    if (w.x > 0.03) {
+        vec4 tx = LooseRead(q.zy + vec2(0.37, 0.11), dwx.zy * s, dwy.zy * s, v);
+        vec2 g = tx.rg * 2.0 - 1.0;
+        bump += vec3(0.0, g.y, g.x) * w.x;
+        t += tx * w.x;
+        used += w.x;
+    }
+    if (w.z > 0.03) {
+        vec4 tz = LooseRead(q.xy + vec2(0.71, 0.53), dwx.xy * s, dwy.xy * s, v);
+        vec2 g = tz.rg * 2.0 - 1.0;
+        bump += vec3(g.x, g.y, 0.0) * w.z;
+        t += tz * w.z;
+        used += w.z;
+    }
+    t /= max(used, 1e-4);
+    bump /= max(used, 1e-4);
+    float patches = mix(0.6, 1.0, smoothstep(0.3, 0.7, PatternNoise(wp, kPatternPatches)));
+    float amount = smoothstep(0.06, 0.2, steep + (t.b - 0.5) * 0.2) * patches * mask;
+    if (amount < 0.004)
+        return c;
+    vec3 nd = normalize(n + bump * 1.6);
+    float direct = 0.95 * sun, ambient = 0.2;
+    float before = max(dot(n, u_lightWorld), 0.0) * direct + ambient;
+    float ao = mix(0.55, 1.08, t.b);  // (down in the gaps, little light gets in)
+    float after = max(dot(nd, u_lightWorld), 0.0) * direct + ambient * ao;
+    float shade = clamp(after / max(before, 1e-3), 0.25, 2.2);
+    float albedo = max(1.0 + (t.a - 0.45) * 1.4, 0.15);
+    // Freshly turned: a little darker and richer than the packed dirt round it.
+    vec3 loose = c * 0.82;
+    loose = mix(vec3(Luma(loose)), loose, 1.15);
+    return mix(c, loose * (shade * albedo), amount);
+}
+)GLSL" R"GLSL(
 // How far inside the map's window this is (m), and how much of the map is used there: the
 // ruts hold on until the window's edge and fade out over the last kMarkBlend metres before
 // it. What the window's wrap-around cleared is not lost: postfx.cpp keeps the ruts you
@@ -751,6 +942,77 @@ vec2 MarkGrad(vec2 t)
 {
     return vec2(MarkNear(t + vec2(2.0, 0.0)) - MarkNear(t - vec2(2.0, 0.0)),
                 MarkNear(t + vec2(0.0, 2.0)) - MarkNear(t - vec2(0.0, 2.0)));
+}
+
+)GLSL" R"GLSL(
+// EXPERIMENTAL tread prints (u_tread): a knobby tire's prints pressed into the floor of the ruts - rows of blocks
+// across the rut, ~5.5 cm apart. The map holds only how deep each rut is, so its way is found from how the groove
+// bends here (across it, it bends down most) and how far this is from its middle from its slope over that bend;
+// the rows are laid out along that way from cells over the ground (blended where they meet), so a bending rut keeps
+// its rows square to it. Seen only up close (a print ~2 cm across).
+float KnobBox(vec2 d, vec2 size, float soft) { vec2 q = d - size; return 1.0 - smoothstep(-soft, soft, max(q.x, q.y)); }
+// The prints (1 inside one) at sa (m): x along the rut, y across from its middle. A row of the middle knobs (3.6 cm
+// across, 2.2 along), and half way between those rows, the shoulder knobs either side.
+float KnobPrint(vec2 sa, float soft)
+{
+    const float pitch = 0.055;
+    float r = sa.x / pitch;
+    float a = abs(sa.y);
+    float mid = KnobBox(vec2(abs(fract(r + 0.5) - 0.5) * pitch, a), vec2(0.011, 0.018), soft);
+    float side = KnobBox(vec2(abs(fract(r) - 0.5) * pitch, abs(a - 0.047)), vec2(0.010, 0.012), soft);
+    return max(mid, side);
+}
+
+vec3 TreadPrints(vec3 col, vec2 t, float m, vec3 wp, vec3 dwx, vec3 dwy, vec3 n)
+{
+    float floorW = smoothstep(0.15, 0.45, m);
+    float px = max(length(dwx), length(dwy)) / u_metre;  // m a pixel
+    float seen = 1.0 - smoothstep(0.007, 0.014, px);
+    if (floorW * seen < 0.004)
+        return col;
+    // How the groove bends, two texels each way.
+    float c0 = MarkNear(t);
+    float xp = MarkNear(t + vec2(2.0, 0.0)), xm = MarkNear(t - vec2(2.0, 0.0));
+    float yp = MarkNear(t + vec2(0.0, 2.0)), ym = MarkNear(t - vec2(0.0, 2.0));
+    float hxy = (MarkNear(t + vec2(2.0, 2.0)) - MarkNear(t + vec2(2.0, -2.0)) - MarkNear(t + vec2(-2.0, 2.0)) +
+                 MarkNear(t - vec2(2.0, 2.0))) * 0.25;
+    float hxx = xp - 2.0 * c0 + xm, hyy = yp - 2.0 * c0 + ym;
+    float mean = 0.5 * (hxx + hyy), dev = sqrt(0.25 * (hxx - hyy) * (hxx - hyy) + hxy * hxy);
+    float lam = mean - dev;  // (the most it bends down: across the rut)
+    float sure = smoothstep(0.02, 0.06, -lam) * smoothstep(0.005, 0.02, dev);
+    if (sure <= 0.0)
+        return col;
+    float th = 0.5 * atan(2.0 * hxy, hxx - hyy) + 1.5707963;
+    vec2 e = vec2(cos(th), sin(th));  // across, in the map
+    vec2 g = vec2(xp - xm, yp - ym) * 0.5;
+    // From the middle: its slope over its bend (a groove's section near its middle is a parabola), m.
+    float across = clamp(2.0 * dot(g, e) / lam, -4.0, 4.0) * u_markTexel / u_metre;
+    vec3 acrossW = u_markUW * e.x + u_markVW * e.y, alongW = u_markVW * e.x - u_markUW * e.y;
+    float soft = max(0.002, 0.75 * px);
+    float s = u_freq[kPatternTread];
+    vec2 q = PatternPos(wp, kPatternTread).xz - 0.5;
+    vec2 f = q - floor(q), wgt = smoothstep(0.3, 0.7, f);
+    float k = 0.0, ks = 0.0, ka = 0.0;
+    for (int j = 0; j < 4; ++j) {
+        vec2 cell = vec2(float(j - (j / 2) * 2), float(j / 2));
+        float w = (cell.x > 0.5 ? wgt.x : 1.0 - wgt.x) * (cell.y > 0.5 ? wgt.y : 1.0 - wgt.y);
+        if (w <= 0.0)
+            continue;
+        vec2 local = (f - cell) / (s * u_metre);  // m from the cell's middle (x, z)
+        vec2 sa = vec2(dot(local, alongW.xz), across);
+        float k0 = KnobPrint(sa, soft);
+        k += w * k0;
+        ks += w * (KnobPrint(sa + vec2(0.003, 0.0), soft) - k0);
+        ka += w * (KnobPrint(sa + vec2(0.0, 0.003), soft) - k0);
+    }
+    float amount = floorW * seen * sure;
+    // Pressed 8 mm deep: lit by the sun on their walls, a touch darker in them (packed harder).
+    vec3 tilt = (alongW * ks + acrossW * ka) * (0.008 / 0.003);
+    vec3 nd = normalize(n + tilt * amount);
+    float before = max(dot(n, u_lightWorld), 0.0) * 0.8 + 0.3;
+    float after = max(dot(nd, u_lightWorld), 0.0) * 0.8 + 0.3;
+    float shade = clamp(after / before, 0.45, 1.6);
+    return col * mix(1.0, shade * (1.0 - 0.16 * k), amount);
 }
 
 // Ruts your tires dug into the ground: a channel of darker, packed and damp dirt, deepest on
@@ -834,6 +1096,8 @@ vec3 TireMarks(vec3 c, vec3 p, vec3 wp, vec3 dwx, vec3 dwy, vec3 n, vec2 lFloor,
     float clods = smoothstep(0.35, 0.75, PatternNoise(wp, kPatternRutClods) * 0.6 +
                                              Hash13(floor(PatternPos(wp, kPatternRutCrumbs)) + u_phaseI[kPatternRutCrumbs]) * 0.4);
     col = mix(col, c * (0.92 + 0.24 * clods) * relight, edge * (0.3 + 0.45 * clods));
+    if (u_tread > 0.5)
+        col = TreadPrints(col, t, m, wp, dwx, dwy, n);
     return col;
 }
 
@@ -1704,11 +1968,30 @@ void main()
                 c = Tilled(c, pD, wpD, dwxD, dwyD, nFloor, z, ground * rd * NotSand(yl),
                            smoothstep(0.03, 0.25, max(rut.x, 0.7 * rut.y)));
             }
+            // EXPERIMENTAL realistic dirt and loose dirt on slopes: only on the dirt (told from sand and grass as
+            // tilled dirt tells it).
+            float expMask = 0.0;
+            if (u_real + u_loose > 0.0 && ground > 0.0) {
+                vec3 own = c * u_dirtLight;
+                float yl = (own.g - own.b) / max(own.r - own.b, 1e-4);
+                float rd = smoothstep(0.02, 0.18, (own.r - own.g) / max(own.r, 1e-4));
+                expMask = ground * rd * NotSand(yl);
+            }
             if (u_dirt > 0.0) {
                 float mask = ground * u_dirt * (u_ultra > 0.5 ? 1.0 - smoothstep(70.0 * u_metre, 110.0 * u_metre, z)
                                                               : 1.0 - smoothstep(45.0, 60.0, z));
+                // (Where realistic dirt lies near, its own grit stands for most of the detail's.)
+                mask *= 1.0 - 0.75 * u_real * expMask * (1.0 - smoothstep(12.0 * u_metre, 30.0 * u_metre, z));
                 if (mask > 0.001)
                     c = Dirt(c, wpD, dwxD, dwyD, nFloor, z, mask);
+            }
+            if (expMask > 0.0) {
+                float sun = u_lightOn > 0.5 ? mix(1.0, lFloor.y, u_shadow) : 1.0;
+                vec3 nSmooth = normalize(u_viewToWorld * BroadNormal(v_uv, p, nView));
+                if (u_real > 0.0)
+                    c = RealDirt(c, wpD, dwxD, dwyD, nSmooth, dir, z, expMask * u_real, sun);
+                if (u_loose > 0.0)
+                    c = LooseDirt(c, wpD, dwxD, dwyD, nSmooth, z, expMask * u_loose, sun);
             }
             if (u_marks > 0.0 && ground > 0.5)
                 c = TireMarks(c, pD, wpD, dwxD, dwyD, nFloor, lFloor, lHere, relief);
@@ -1809,6 +2092,11 @@ void main()
             albedo = c * ao;
             // (Overcast in the snow: the sun's shadows fade, the light comes from the whole sky.)
             c *= ao * mix(1.0, mix(0.42, 1.0, lit), u_shadow * (1.0 - 0.65 * u_overcast));
+            // Realistic sun lighting (experimental): what the sun reaches a warm white and a little brighter, the shade
+            // lit by the blue sky alone - cooler and deeper. Everything the sun's shadow covers here: the ground, the
+            // bikes, the riders, the scenery.
+            if (u_sunLook > 0.0)
+                c *= mix(vec3(1.0), mix(vec3(0.80, 0.87, 1.02), vec3(1.09, 1.03, 0.92), lit), u_sunLook * (1.0 - 0.65 * u_overcast));
             // Ground brightness: dark ground by all of it, sunny ground by a third, what's bright already by less
             // still, sand by a third of that, snow hardly. (Sand is bright as it is: at the slider's most it went
             // past white, all its grain gone, beside dirt that had only come up to a good brightness.)
@@ -3017,7 +3305,10 @@ void main()
     vec3 color = Finite(textureLod(u_src, v_uv, 0.0).rgb);
     float total = 1.0;
     float radius = u_radScale;
-    float angle = Noise(gl_FragCoord.xy) * 6.2831853;
+    // (The spiral turned one of four ways in each 2 x 2 block of pixels, which the merge averages back
+    // together: smooth. A random turn per pixel, as it was, was never averaged - the blur looked grainy.)
+    vec2 cell = mod(floor(gl_FragCoord.xy), 2.0);
+    float angle = (cell.x + 2.0 * cell.y) * 0.6;
     for (int i = 0; i < 96; ++i) {
         if (radius >= u_maxBlur)
             break;
@@ -3045,6 +3336,7 @@ uniform sampler2D u_depth;
 uniform sampler2D u_focus;
 uniform float u_strength;
 uniform float u_maxBlur;
+uniform vec2  u_blurSize;   // the half resolution blur's size in pixels
 
 void main()
 {
@@ -3052,7 +3344,24 @@ void main()
     float z = LinearZ(textureLod(u_depth, v_uv, 0.0).r);
     float coc = clamp(abs(1.0 - focus / z) * u_strength * u_maxBlur, 0.0, u_maxBlur);
     vec3 sharp = Finite(textureLod(u_src, v_uv, 0.0).rgb);
-    vec3 blur = Finite(texture(u_blur, v_uv).rgb);
+    // The four half resolution pixels around this one (each of the gather's four turns once), weighted by
+    // nearness and by how alike their blur is to this pixel's: a blurred background beside something in
+    // focus doesn't take its colour (a fuzzy halo round it, as plain bilinear gave).
+    vec2 hp = v_uv * u_blurSize - 0.5;
+    vec2 base = floor(hp), f = hp - base;
+    vec3 sum = vec3(0.0);
+    float weights = 0.0;
+    for (int j = 0; j < 2; ++j) {
+        for (int i = 0; i < 2; ++i) {
+            ivec2 q = clamp(ivec2(base) + ivec2(i, j), ivec2(0), ivec2(u_blurSize) - 1);
+            vec4 b = texelFetch(u_blur, q, 0);
+            float w = 0.5 + (i == 0 ? 1.0 - f.x : f.x) * (j == 0 ? 1.0 - f.y : f.y);
+            w /= 1.0 + 3.0 * abs(b.a * u_maxBlur - coc);
+            sum += Finite(b.rgb) * w;
+            weights += w;
+        }
+    }
+    vec3 blur = weights > 0.0 ? sum / weights : Finite(texture(u_blur, v_uv).rgb);
     o_color = vec4(mix(sharp, blur, smoothstep(0.4, 1.5, coc)), 1.0);
 }
 )GLSL";

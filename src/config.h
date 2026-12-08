@@ -58,6 +58,7 @@ struct Config {
     double maxRollCorrectionDeg = 90.0;
     double steadiness           = 0.6;    // 0..2 how much of the bike's quick jolts (bumps, landings, suspension) the view ignores
     double leanLimiter          = 0.0;    // 0..1 how much of the game camera's swing as you lean forward / back is taken out (0: off)
+    int    keepViewMethod       = 1;      // how Keep bike in view keeps it: 0 the head tilts / turns to it, 1 the view widens (adaptive FOV)
     double keepFrontInView      = 0.0;    // 0..1 first person: the head tilts down (and turns back) to keep the bike's front end on
                                           // screen when it would drop out of it (0: off; camera.cpp KeepFrontInView)
 
@@ -137,6 +138,17 @@ struct Config {
     double dirtColor = 1.0;               // 0..2: how strong the dirt's own colour is (1 as the track has it; grass left alone)
     bool   tilledDirt = false;            // the dirt worked into rows that follow the track (learnt from riding: tilled.h)
     int    dirtShade = 0;                 // the dirt's colour: 0 as the track has it, 1 rich brown, 2 red clay (sand and grass left alone)
+    // GRAPHICS > EXPERIMENTAL (dirt only, sand and grass left alone; all off costs nothing)
+    double realDirt = 0.0;                // 0..1 realistic dirt: grit, pebbles and stones lit by the sun, casting their own tiny shadows
+    double dirtDepth = 0.0;               // 0..1 how deep that relief reads (parallax: the pebbles stand up out of the ground)
+    double looseDirt = 0.0;               // 0..1 loose clumps of dirt on steep faces (berms, jump faces)
+    bool   treadPrints = false;           // the tire knobs' prints pressed into the ruts (with Tire marks)
+    double modelDetail = 0.0;             // 0..1 bikes and riders: sharper textures, deeper bumps, darker seams (the game's model shader)
+    double sunLight = 0.0;                // 0..1 realistic sun: sky and ground light on bikes and riders, a warm sun, cool shade everywhere
+    double modelReflections = 0.0;        // 0..1 the sky reflected in helmets and bike plastics, and the sun's glint
+    double modelSharpness = 0.0;          // 0..1 bikes' and riders' textures from a sharper mip (supersampled): crisp from the 3rd person camera
+    double jerseyFlow = 0.0;              // 0..1 your rider's jersey billows and flutters in the wind of your speed (the game's model shader)
+    int    jerseyUntuck = 0;              // your rider's jersey: 0 tucked in (as the game has it), 1 untucked, 2 works loose as you lean forward and back
     bool   shadowGround     = true;       // detailed shadows: the ground turned away from the sun is shaded (berm faces, slopes)
     double shadowSoftness   = 0.5;        // 0..1 detailed shadows' edges: 0 crisp, 1 soft (and the steps a
                                           // low sun leaves on a berm's face smoothed the most)

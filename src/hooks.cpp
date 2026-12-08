@@ -616,8 +616,10 @@ void APIENTRY Hook_glDrawElements(GLenum mode, GLsizei count, GLenum type, const
     draw.count = count;
     draw.type = type;
     draw.indices = indices;
-    if (NoteDraw(draw))
+    if (NoteDraw(draw)) {
         real_glDrawElements(mode, count, type, indices);
+        DrawDone();
+    }
 }
 
 void APIENTRY Hook_glDrawArrays(GLenum mode, GLint first, GLsizei count)
@@ -627,8 +629,10 @@ void APIENTRY Hook_glDrawArrays(GLenum mode, GLint first, GLsizei count)
     draw.mode = mode;
     draw.first = first;
     draw.count = count;
-    if (NoteDraw(draw))
+    if (NoteDraw(draw)) {
         real_glDrawArrays(mode, first, count);
+        DrawDone();
+    }
 }
 
 // Texture filtering (texfilter.h): the game's filter settings, adjusted on the way to the driver.

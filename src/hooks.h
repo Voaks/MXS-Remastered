@@ -55,6 +55,8 @@ struct DrawCall {
 // ground the game culled (proc_hooks.cpp). Returns false to leave the draw out (the game's lens
 // flare under a time of day of our own).
 bool NoteDraw(const DrawCall& draw);
+// After a draw NoteDraw let through is made: puts back any state changed for it alone.
+void DrawDone();
 
 // glBindTexture, as the game calls it (tracked so the shadow casters' textures can be put back
 // without asking the driver).

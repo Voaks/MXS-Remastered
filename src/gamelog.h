@@ -19,5 +19,13 @@ void Poll(double now);
 // loading, the tire marks start over (postfx::MarksNewTrack: reloading the same track kept its ruts).
 void Handle(const std::string& text);
 
+// Whether the game's live recording (demos\default.mxdemo) grew in the last 3 s, as of the last Poll: it
+// doesn't while the game plays a replay (replay::SetRecordingGrows).
+bool RecordingGrows();
+
+// How many times the game's log said it reset ("Resetting": a rejoin, a new race, a replay starting) so far:
+// what started over then (the jersey worked loose, tucked in again).
+int ResetCount();
+
 }  // namespace gamelog
 }  // namespace mxcam

@@ -31,6 +31,7 @@
 #include <cstdio>
 #include <cstring>
 #include <algorithm>
+#include <chrono>
 
 #include "config.h"
 #include "log.h"
@@ -174,6 +175,16 @@ struct FirstWatch {
 FirstWatch   g_first;
 bool         g_watching = false;  // a saved replay or a race you're not in (SetWatching)
 bool         g_followingOther = false;  // the game's camera follows a rider other than you (SetFollowingOther)
+// A replay the game plays that its chat can't tell (gamertags::Watching needs two of its chat lines in the
+// game's log: a practice session's has none - the user's own laps watched back, and the GoPro mounts and
+// the 3rd person lock stayed off): the game reset (it does to start one), its live recording stopped
+// growing (a replay writes none), and its replay camera seen within 20 s of the reset. Held - through the
+// game's first person view too, where the GoPro mounts film - until the next reset or the recording grows.
+bool         g_playback = false;
+bool         g_armed = false;          // a reset lately: a replay may be starting
+bool         g_recordingGrows = false;
+std::chrono::steady_clock::time_point g_resetAt;
+constexpr double kPlaybackWindow = 20.0;  // seconds after a reset its replay camera is taken for a replay's
 Detection    g_lookDetect;  // the same, for LooksLikeReplay() (the first person mod off)
 ReplayCamera g_camera;
 Chase        g_chase;
@@ -184,6 +195,10 @@ int          g_riderCount = 0;
 Head         g_heads[kMaxRiders];   // each skinned draw's head this frame
 int          g_headCount = 0;
 int          g_pendingHead = -1;    // the head whose body was just drawn: the next model may be its head
+// The rider the 3rd person replay camera follows (MeasureOffset): its bones' middle, this frame and the one
+// before (FollowedRider: the jersey flow's rider in a replay, where your bike isn't known).
+Vec3         g_followed, g_followedBefore;
+int          g_followedFrames = 0;  // frames in a row it was found
 
 constexpr int kHelmetCamera = 2;  // a helmet or chest mount
 // The camera to show: 0 the game's (the replay cameras off), 1 3rd person (locked behind the rider),
@@ -284,6 +299,7 @@ void Stop(const char* why)
     g_detect.active = false;
     g_detect.signatureTime = 0;
     g_mode = Mode::Off;
+    g_followedFrames = 0;
 }
 
 void StopFirst(const char* why)
@@ -367,8 +383,12 @@ Vec3 MeasureOffset()
     if (rider >= 0) {
         c.measured = ToCamera(g_riders[rider] - g_camera.pos);
         c.haveMeasured = true;
+        g_followedBefore = g_followed;
+        g_followed = g_riders[rider];
+        ++g_followedFrames;
         return c.measured;
     }
+    g_followedFrames = 0;
     // No bones this frame (or none near): keep the last offset, or aim where the camera looks.
     return c.haveRider ? c.offset : lookAt;
 }
@@ -429,9 +449,18 @@ void PrepareHelmet(Vec3 followed, double dt)
             eye = head.modelPos + Rotate(head.modelRot, h.eyeInModel);
         }
     }
-    const int anchor = chest ? 2 : (onModel ? 1 : 0);
+    // (The game's first person view: it draws no head there, so no head model - the torso's axes lean with the
+    // body and the helmet mounts filmed the ground, tilted: the user, "very crooked". Its own camera sits in the
+    // rider's head and looks where the head does: the helmet mounts on that.)
+    const bool onGameEye = g_first.active && !onModel && !chest;
+    if (onGameEye) {
+        axes = g_camera.rot;
+        eye = g_camera.pos;
+    }
+    const int anchor = chest ? 2 : onModel ? 1 : onGameEye ? 3 : 0;
     if (anchor != h.anchor || !h.have) {
-        static const char* const kAnchors[] = { "torso (no head model found)", "helmet (its head model)", "chest" };
+        static const char* const kAnchors[] = { "torso (no head model found)", "helmet (its head model)", "chest",
+                                                "head, as the game's first person camera sits in it" };
         Log("replay: filming from the rider's %s", kAnchors[anchor]);
     }
     h.anchor = anchor;
@@ -635,13 +664,24 @@ Mode Update(const double view[16], double contentTime, double correction[16], do
     // (The replay cameras alone - the first person mod off - only while watching: a saved replay or a race
     // you're not in. Riding, the game's own 3rd person camera can hold the replay camera's angle a moment,
     // and the 3rd person lock took over while the user rode.)
-    if (!d.active && d.signatureTime >= kEnterSeconds && (g_watching || g_followingOther || GetConfig().enabled)) {
+    // (A reset lately and the recording still: maybe a replay starting - see g_playback.)
+    if (g_armed && std::chrono::duration<double>(std::chrono::steady_clock::now() - g_resetAt).count() > kPlaybackWindow)
+        g_armed = false;
+    const bool mayPlay = g_armed && !g_recordingGrows;
+    if (!d.active && d.signatureTime >= kEnterSeconds && (g_watching || g_followingOther || GetConfig().enabled || mayPlay)) {
         if (g_first.active)
             StopFirst("the game's 3rd person replay camera");
         d.active = true;
         g_chase = Chase{};
         g_helmet = Helmet{};
         Log("replay: detected, showing the %s camera", Chosen() == 1 ? "3rd person (locked)" : "game's replay");
+    }
+    if (d.active && mayPlay && !g_playback) {
+        g_playback = true;
+        g_armed = false;
+        g_watching = g_followingOther = true;
+        Log("replay: the game is playing a replay (it reset, its replay camera is up and its recording is still): watching it, "
+            "the replay cameras on it");
     }
     const int camera = Chosen();
     if (!d.active && !g_first.active)
@@ -766,10 +806,42 @@ void EndFrame(double contentTime, bool captured)
 
 Mode Current() { return g_mode; }
 
-void SetWatching(bool watching) { g_watching = watching; }
-void SetFollowingOther(bool other) { g_followingOther = other; }
+void SetWatching(bool watching) { g_watching = watching || g_playback; }
+void SetFollowingOther(bool other) { g_followingOther = other || g_playback; }
+bool Watching() { return g_watching; }
+
+bool FollowedRider(double world[3])
+{
+    if (!g_detect.active || g_followedFrames <= 0)
+        return false;
+    // (Measured at the end of the frame before: one frame on at the rate it moved, if it was found then too.)
+    const Vec3 at = g_followedFrames >= 2 ? g_followed + (g_followed - g_followedBefore) : g_followed;
+    world[0] = at.x;
+    world[1] = at.y;
+    world[2] = at.z;
+    return true;
+}
+
+void NoteGameReset()
+{
+    if (g_playback)
+        Log("replay: the game reset: the replay it played is over");
+    g_playback = false;
+    g_armed = true;
+    g_resetAt = std::chrono::steady_clock::now();
+}
+
+void SetRecordingGrows(bool grows)
+{
+    g_recordingGrows = grows;
+    if (grows && g_playback) {
+        g_playback = false;
+        Log("replay: the game is recording again: not a replay");
+    }
+}
 
 bool FilmingWatchedRider() { return g_first.active && g_mode == Mode::Helmet; }
+bool FilmingFromGameEye() { return FilmingWatchedRider() && g_helmet.anchor == 3; }
 bool Spectating() { return g_first.active || (g_detect.active && (g_watching || g_followingOther)); }
 
 bool Collecting() { return g_detect.active || FirstCandidate(); }

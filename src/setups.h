@@ -8,6 +8,7 @@
 #pragma once
 
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace mxcam {
@@ -66,6 +67,14 @@ PastedSetup PasteSetupCode(const char* text, const std::string& wantedName, doub
 
 // The same at once, your own lines from ownFile (a setup file of yours): for tests.
 PastedSetup PasteSetupCodeFrom(const char* text, const std::string& wantedName, const std::wstring& ownFile);
+
+// Lines of your own setup changed on your bike (key=value: the skins' bike_texture, rider_texture,
+// head_texture, wheel_texture - skins.h): the game writes your setup out (/writesetup, to a file of the
+// mod's for a moment), the lines are changed in it, and the game reads it back (/readsetup) - the rest of
+// it as it was. what: what it is, for the menu ("BIKE SKIN DEWCATI"). False: not now (a command still
+// going, or no game window). The result in Status(); ChangedLines() counts those done.
+bool ChangeOwnLines(const std::vector<std::pair<std::string, std::string>>& lines, const std::string& what, double now);
+int ChangedLines();
 
 // A key of the game's own, from its settings (its config file: "<setting>=(k)<key>"): a character ("t",
 // ",") or one of the game's key names ("F2", "Enter", "Right Ctrl", "Keypad 5", ...). False: not set,

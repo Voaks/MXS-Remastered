@@ -40,7 +40,8 @@ struct Telemetry {
     double keepTiltDeg       = 0;      // keep bike in view: the head tilted down for it (+ = down)
     double keepTurnDeg       = 0;      // ...and turned toward it (+ = right)
     double keepBelowDeg      = 0;      // ...the fender's tip below the view's middle before that (deg; 0 unknown)
-    double keepEdgeDeg       = 0;      // ...the bottom edge kept to, below the middle (deg)
+    double keepEdgeDeg       = 0;
+    double keepZoom          = 1;      // ...the view's zoom for it (1: as the game has it; 0.8: 25% wider)      // ...the bottom edge kept to, below the middle (deg)
     double neckOffset        = 0;  // spring displacement along WorldUp (negative = compressed)
     double verticalOffset    = 0;  // total eye height change (smoothing + neck)
     // Attitudes in degrees: yaw (heading about WorldUp), pitch, roll.
@@ -121,6 +122,10 @@ double LookOnlyAngleToLastDeg(const double view[16]);
 // How far the look keys turn the view this frame (rad, + = right), as of the last Update() or
 // LookOnlyUpdate(): their share of the turn about WorldUp (look to apex not included).
 double LookTurn();
+
+// Keep bike in view, widening the view (Config::keepViewMethod 1): how much the game's projection is zoomed by -
+// its x and y scale multiplied by this (1: as the game has it; below 1 wider). 1 while the mod isn't running.
+double ViewZoom();
 
 // Third person: moves the eye of correction (C, eye space: C * view is what's drawn, already turned
 // by LookTurn() about WorldUp) round the vertical through rider (a point in view's eye space) by

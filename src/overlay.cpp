@@ -62,6 +62,7 @@
 #include "overlay.h"
 #include "paths.h"
 #include "setups.h"
+#include "skins.h"
 #include "postfx.h"
 #include "replay.h"
 #include "sound_packs.h"
@@ -2241,9 +2242,10 @@ RowDef PadRow(int tab, const char* section, const char* label, int Config::* con
     return def;
 }
 
-const char* const kTabs[] = { "GAMEPLAY", "FIRST PERSON", "GRAPHICS", "WEATHER", "REPLAY", "KEYBINDS", "SOUNDS", "OTHER", "SETUPS" };
+const char* const kTabs[] = { "GAMEPLAY", "FIRST PERSON", "GRAPHICS", "WEATHER", "REPLAY", "KEYBINDS", "SOUNDS", "OTHER", "SETUPS", "EXPERIMENTAL" };
 constexpr int kTabGameplay = 0, kTabFirstPerson = 1, kTabGraphics = 2, kTabWeather = 3, kTabReplay = 4, kTabKeybinds = 5,
-              kTabSounds = 6, kTabOther = 7, kTabSetups = 8;  // (SETUPS: no rows of its own - the game's setups, setups.h)
+              kTabSounds = 6, kTabOther = 7, kTabSetups = 8,  // (SETUPS: no rows of its own - the game's setups, setups.h)
+              kTabExperimental = 9;
 constexpr int kTabCount = static_cast<int>(sizeof kTabs / sizeof kTabs[0]);
 // Preset codes (config.cpp) number their tab themselves - 0 the first person camera's, 1 the
 // graphics' - as they always have (codes already shared keep loading), whatever order the menu's
@@ -2287,6 +2289,11 @@ const RowDef kRows[] = {
               "fender kept just inside the edge. Higher: kept further into the picture - at 100% in the air the "
               "fender sits half way down the screen, the whole front end in view. Lower: it may drop further out. "
               "Lets go in a crash, and while you look left, right or back."),
+    Choice2(kTabFirstPerson, nullptr,          "Keep it in view by",   &Config::keepViewMethod,   "TURNING HEAD", "WIDENING VIEW").Child()
+        .Help("How Keep bike in view keeps the front end on screen. Widening view: the view zooms out smoothly (a "
+              "wider field of view, up to 1.4x) just as far as the front needs, and eases back in after - the head "
+              "only tilts for what even the widest view can't keep (a hard landing nose down). Turning head: the "
+              "head tilts down and turns toward it."),
     Slider(kTabFirstPerson, "HEAD POSITION",   "Head forward / back",  &Config::headForward,      -3.0,  3.0,  0.01, 1.0,   2, " m")
         .Help("Moves your eyes forward (+) or back (-) along the bike."),
     Slider(kTabFirstPerson, nullptr,           "Head height",          &Config::headHeight,       -3.0,  3.0,  0.01, 1.0,   2, " m")
@@ -2527,6 +2534,43 @@ const RowDef kRows[] = {
     Slider(kTabGraphics, nullptr,           "Texture LOD bias",     &Config::textureLodBias,   -2.0,  0.0,   0.05,   1.0,    2, "")
         .Help("Below 0 uses sharper texture detail further away. Too low shimmers in motion; "
               "-0.5 is a good start with 16x anisotropic."),
+    Slider(kTabExperimental, "DIRT",       "Realistic dirt",  &Config::realDirt,         0.0,   1.0,   0.01,   100.0,  0, "%", "Off")
+        .Help("Experimental. Real grit, pebbles and small stones in the dirt up close, each lit by the sun and "
+              "casting its own tiny shadow, with darker gaps between them. Only the dirt: sand and grass stay "
+              "as they are. Costs a little on the graphics card; off costs nothing."),
+    Slider(kTabExperimental, nullptr,           "Dirt depth",           &Config::dirtDepth,        0.0,   1.0,   0.01,   100.0,  0, "%", "Off")
+        .Help("Experimental. How deep Realistic dirt's relief reads: the pebbles stand up out of the ground "
+              "and hide what's behind them as you look across it (parallax). The most costly of these; off "
+              "costs nothing."),
+    Slider(kTabExperimental, nullptr,           "Loose dirt on slopes", &Config::looseDirt,        0.0,   1.0,   0.01,   100.0,  0, "%", "Off")
+        .Help("Experimental. Loose clumps of dirt piled over steep faces - berms, the faces of jumps - lit "
+              "by the sun, with dark gaps between them. Flat ground stays as it is."),
+    Toggle(kTabExperimental, nullptr,       "Tread prints in ruts", &Config::treadPrints)
+        .Help("Experimental. The tire knobs' prints pressed into the floor of the ruts: rows of blocks along "
+              "the rut, seen up close. Needs Tire marks."),
+    Slider(kTabExperimental, "RIDERS & BIKES", "Rider & bike detail",  &Config::modelDetail,      0.0,   1.0,   0.01,   100.0,  0, "%", "Off")
+        .Help("Experimental. Every bike and rider drawn sharper: crisper textures, deeper stitching, folds and "
+              "bolts from their own bump maps, and darker seams and panel edges."),
+    Slider(kTabExperimental, nullptr,           "Realistic sun lighting", &Config::sunLight,       0.0,   1.0,   0.01,   100.0,  0, "%", "Off")
+        .Help("Experimental. Light more like a sunny day: bikes and riders lit by the blue sky from above and "
+              "the warm dirt from below, a stronger sun, and everywhere the sun reaches warmer while the shade "
+              "turns cooler and deeper. Fades out at night."),
+    Slider(kTabExperimental, nullptr,           "Helmet & plastic reflections", &Config::modelReflections, 0.0, 1.0, 0.01, 100.0, 0, "%", "Off")
+        .Help("Experimental. Shiny parts - helmets, bike plastics, paint - reflect the sky and the ground around "
+              "them, strongest at a glance, with a sharp glint of the sun. Cloth stays matte."),
+    Slider(kTabExperimental, nullptr,           "Sharper bikes at a distance", &Config::modelSharpness, 0.0, 1.0, 0.01, 100.0, 0, "%", "Off")
+        .Help("Experimental. Bikes and riders keep their sharp textures further away - the plastics and decals "
+              "seen from the 3rd person camera - read several times a pixel so they don't shimmer. Costs a "
+              "little on the graphics card, on bikes and riders only."),
+    Slider(kTabExperimental, nullptr,           "Jersey flow", &Config::jerseyFlow, 0.0, 1.0, 0.01, 100.0, 0, "%", "Off")
+        .Help("Experimental. Your own rider's jersey moves in the wind as you ride: the back billows out and "
+              "the sleeves flutter, with ripples running back along it - more the faster you go, still when "
+              "you stop. Only your rider."),
+    Choice3(kTabExperimental, nullptr,          "Untucked jersey", &Config::jerseyUntuck, "OFF", "UNTUCKED", "WORKS LOOSE")
+        .Help("Experimental. Your own rider's jersey hangs out over the pants instead of tucked in. WORKS "
+              "LOOSE: it starts tucked and comes out bit by bit as you throw your body forward and back "
+              "(whips, wheelies, hard landings), tucked in again on a rejoin or a new race. With Jersey flow "
+              "on, the loose hem flaps in the wind. Only your rider."),
     // ======== REPLAY ========
     Toggle(kTabReplay, "GOPRO CAMERAS",    "GoPro cameras",        &Config::replayCameras)
         .Help("In replays and races you watch, with the game's camera in first person: a GoPro on the "
@@ -2827,6 +2871,10 @@ struct PanelState {
     double setupDeleteAt = -10;
     std::string setupRenaming;        // SETUPS: the setup being renamed ("" none), and its new name so far
     std::string setupRenameDraft;
+    bool   skinsOpen = false;         // EXPERIMENTAL: the skin & gear selector open in the box
+    int    skinKind = 0;              // (which: skins::Kind)
+    std::string skinFilter;           // (its filter, typed)
+    bool   skinFilterFocus = false;
     float  resizeScale = 1, resizeW = 0, resizeH = 0, resizeX = 0, resizeY = 0;  // when that began: the size, the mouse
     float  baseScale    = 1.0f;       // this window's usual scale, and the biggest the whole panel fits at
     float  fitScale     = 1.0f;
@@ -3500,6 +3548,20 @@ bool TypeInto(std::string& text, int maxLength, double now)
 
 // Is row i in the list now: the current tab's rows, or with a search typed, every row on any tab
 // whose name, section or tab has it (any case).
+std::string UpperText(std::string text)
+{
+    for (char& c : text)
+        c = static_cast<char>(toupper(static_cast<unsigned char>(c)));
+    return text;
+}
+
+std::string LowerText(std::string text)
+{
+    for (char& c : text)
+        c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
+    return text;
+}
+
 bool Contains(const char* text, const std::string& query)
 {
     if (!text || query.empty())
@@ -3555,6 +3617,8 @@ bool RowShown(int i)
     const RowDef& def = kRows[i];
     if (WeatherRowHidden(def, EditConfig()))
         return false;
+    if (g_panel.skinsOpen && g_panel.tab == kTabExperimental && g_panel.query.empty())
+        return false;  // (the skin & gear selector has the box)
     if (g_panel.query.empty())
         return def.tab == g_panel.tab;
     return Contains(def.label, g_panel.query) || Contains(RowSection(i), g_panel.query) || Contains(kTabs[def.tab], g_panel.query);
@@ -3750,7 +3814,7 @@ bool RowInactive(const RowDef& def, const Config& cfg)
     }
     if (def.number == &Config::gamerTagDistance || def.number == &Config::gamerTagSize || def.flag == &Config::gamerTagPlace)
         return !cfg.gamerTags;
-    if (def.tab == kTabGraphics) {  // the shaders' rows: off with the master switch, or what they refine
+    if (def.tab == kTabGraphics || def.tab == kTabExperimental) {  // the shaders' rows: off with the master switch, or what they refine
         if (def.flag == &Config::shaders || def.flag == &Config::fullscreenWindow)
             return false;
         if (!cfg.shaders)
@@ -3784,8 +3848,10 @@ bool RowInactive(const RowDef& def, const Config& cfg)
             return cfg.snowfall <= 0.0 && cfg.snowWind <= 0.0;
         if (def.number == &Config::dirtScale)
             return cfg.dirtDetail <= 0;
-        if (def.number == &Config::markCacheSegs)
+        if (def.number == &Config::markCacheSegs || def.flag == &Config::treadPrints)
             return cfg.tireMarks <= 0;
+        if (def.number == &Config::dirtDepth)  // (the depth of Realistic dirt's own relief)
+            return cfg.realDirt <= 0;
         if (def.number == &Config::dofFocus)
             return cfg.depthOfField <= 0;
     }
@@ -4524,6 +4590,22 @@ void BuildPanel(int screenWidth, int screenHeight, const Input& in, double now)
     const std::vector<setups::Setup>& setupList = setupsPage ? setups::List(now) : kNoSetups;  // (read only on its tab)
     if (setupsPage)
         listH = notesBarH + S(14) + std::max<size_t>(setupList.size(), 1) * rowH + S(30);
+    // EXPERIMENTAL: a strip at the top of its settings opens the skin & gear selector; open, it has the box (a
+    // strip along the top - what kind, a filter, BACK - and the installed ones under it).
+    const bool expTab = g_panel.tab == kTabExperimental && !g_panel.notes && !searching;
+    if (!expTab && g_panel.tab != kTabExperimental)
+        g_panel.skinsOpen = false;  // (another tab: closed, its settings shown next time)
+    const bool skinsPage = expTab && g_panel.skinsOpen;
+    const float skinStripH = expTab && !skinsPage ? S(78) : 0.0f;
+    listH += skinStripH;
+    const skins::Kind skinKind = static_cast<skins::Kind>(Clamp(g_panel.skinKind, 0, skins::kKinds - 1));
+    std::vector<const skins::Skin*> skinList;  // (the selector's, filtered)
+    if (skinsPage) {
+        for (const skins::Skin& skin : skins::List(skinKind))
+            if (g_panel.skinFilter.empty() || Contains(skin.name.c_str(), g_panel.skinFilter) || Contains(skin.from.c_str(), g_panel.skinFilter))
+                skinList.push_back(&skin);
+        listH = notesBarH + S(14) + std::max<size_t>(skinList.size(), 1) * rowH + S(30);
+    }
     if (g_panel.notes) {
         ReadNotes();
         g_panel.notesPage = Clamp(g_panel.notesPage, 0, std::max(0, static_cast<int>(g_notePages.size()) - 1));
@@ -4567,6 +4649,27 @@ void BuildPanel(int screenWidth, int screenHeight, const Input& in, double now)
                           overPick;
     bool dropToggled = false;
     float y = boxY + topPad - g_panel.scroll;
+    if (skinStripH > 0.0f) {
+        // The selector's strip: what it is, and OPEN.
+        const float sh = skinStripH - S(14), sy = y + S(4);
+        RoundedRect(cx - S(14), sy, cw + S(28), sh, S(6), Dark(26, 26, 30, 1.0f));
+        Text(kFontSection, cx, sy + S(12), "SKIN & GEAR SELECTOR", kSection, 0);
+        Text(kFontSmall, cx, sy + S(40), "YOUR BIKE SKIN, GEAR, HELMET AND WHEELS FROM THOSE INSTALLED", kDim, S(1));
+        const float bw = S(150), bh = S(36), bx = right - bw, by = sy + std::round((sh - bh) * 0.5f);
+        const bool hot = in.Inside(bx, by, bw, bh) && in.Inside(boxX, boxY, boxW, boxH);
+        RoundedRect(bx, by, bw, bh, S(5), hot ? kAccentHot : kAccent);
+        Text(kFontSmall, bx + std::round((bw - TextWidth(kFontSmall, "OPEN", S(2))) * 0.5f),
+             by + std::round((bh - LineHeight(kFontSmall)) * 0.5f), "OPEN", White(1.0f), S(2));
+        OfferHelp("Choose your bike skin, gear, helmet and wheels from the ones installed in the game's folder, and put "
+                  "one on: as the game's own menu does it, it shows once you rejoin. Works on a track (it uses the game's "
+                  "console, as the SETUPS tab does).",
+                  sy, sy + sh, cx, cw, in.Inside(cx, sy, cw, sh) && in.Inside(boxX, boxY, boxW, boxH), false);
+        if (hot && in.pressed) {
+            g_panel.skinsOpen = true;
+            g_panel.scroll = g_panel.scrollTarget = 0;
+        }
+        y += skinStripH;
+    }
     int item = kFirstRowItem, lastTab = -1;
     const char* lastSection = nullptr;
     for (int i = 0; i < kRowCount; ++i) {
@@ -5248,6 +5351,104 @@ void BuildPanel(int screenWidth, int screenHeight, const Input& in, double now)
                 }
             }
         }
+    } else if (skinsPage) {
+        float ly = boxY + notesBarH + S(14) - g_panel.scroll;
+        const bool busy = setups::Busy() || !OnTrack();
+        const std::string current = skins::Current(skinKind);
+        const bool listHot = in.Inside(boxX, boxY + notesBarH, boxW, boxH - notesBarH);
+        const float bw = S(120), bh = S(32);
+        const float fromRight = right - bw - S(20);
+        for (const skins::Skin* skin : skinList) {
+            if (ly + rowH >= boxY + notesBarH && ly <= boxB) {
+                const bool wearing = LowerText(skin->name) == LowerText(current);
+                if (wearing)
+                    GradientH(boxX, ly, std::round(boxW * 0.6f), rowH, Accent(206, 18, 26, 0.22f), Accent(206, 18, 26, 0.0f));
+                const float ty = ly + std::round((rowH - LineHeight(kFontLabel)) * 0.5f);
+                // (Its pack on the right, before the button; the name cut short to fit before it.)
+                std::string from = skin->from;
+                while (from.size() > 4 && TextWidth(kFontSmall, from.c_str(), S(1)) > S(260))
+                    from = from.substr(0, from.size() - 4) + "...";
+                const float fromW = TextWidth(kFontSmall, from.c_str(), S(1));
+                Text(kFontSmall, fromRight - fromW, ly + std::round((rowH - LineHeight(kFontSmall)) * 0.5f), from.c_str(), kDim, S(1));
+                std::string name = skin->name;
+                const float nameMax = fromRight - fromW - S(24) - cx;
+                while (name.size() > 4 && TextWidth(kFontLabel, name.c_str(), 0) > nameMax)
+                    name = name.substr(0, name.size() - 4) + "...";
+                Text(kFontLabel, cx, ty, name.c_str(), White(1.0f), 0);
+                const float bx = right - bw, by = ly + std::round((rowH - bh) * 0.5f);
+                const bool enabled = !busy && !wearing;
+                const bool hot = enabled && listHot && in.Inside(bx, by, bw, bh);
+                RoundedRect(bx, by, bw, bh, S(5), wearing ? Dark(44, 20, 22, 1.0f) : !enabled ? Dark(26, 26, 29, 1.0f) : hot ? kAccentHot : kAccent);
+                const char* label = wearing ? "WEARING" : "PUT ON";
+                Text(kFontSmall, bx + std::round((bw - TextWidth(kFontSmall, label, S(2))) * 0.5f),
+                     by + std::round((bh - LineHeight(kFontSmall)) * 0.5f), label, enabled || wearing ? White(1.0f) : kDim, S(2));
+                if (hot && in.pressed && !skins::PutOn(skinKind, skin->name, now))
+                    SetStatus("COULDN'T START - TRY AGAIN ON A TRACK", now);
+            }
+            Rect(cx, ly + rowH - std::fmax(1.0f, S(1)), cw, std::fmax(1.0f, S(1)), kLine);
+            ly += rowH;
+        }
+        if (skinList.empty()) {
+            char none[160];
+            if (skins::Scanning())
+                snprintf(none, sizeof none, "Looking for the installed skins...");
+            else if (!g_panel.skinFilter.empty())
+                snprintf(none, sizeof none, "Nothing matches \"%s\"", g_panel.skinFilter.c_str());
+            else
+                snprintf(none, sizeof none, "No %s found in the game's folder", skinKind == skins::kBike ? "skins for your bike" : "skins of this kind");
+            Text(kFontLabel, cx, ly + std::round((rowH - LineHeight(kFontLabel)) * 0.5f), none, kDim, 0);
+        }
+        // The strip along the top (the list scrolls under it): the kinds, the filter, BACK.
+        Rect(boxX, boxY, boxW, notesBarH, Dark(8, 8, 10, 1.0f));
+        Rect(cx, boxY + notesBarH - S(1), cw, std::fmax(1.0f, S(1)), kLine);
+        const float fh = S(36), fy = boxY + std::round((notesBarH - fh) * 0.5f);
+        static const char* const kKindLabels[skins::kKinds] = { "BIKE", "GEAR", "HELMET", "WHEELS" };
+        float kx = cx;
+        for (int k = 0; k < skins::kKinds; ++k) {
+            const float kw = S(96);
+            const bool chosen = k == skinKind;
+            const bool hot = in.Inside(kx, fy, kw, fh);
+            RoundedRect(kx, fy, kw, fh, S(5), chosen ? kAccent : hot ? Dark(54, 54, 60, 1.0f) : Dark(30, 30, 33, 1.0f));
+            Text(kFontSmall, kx + std::round((kw - TextWidth(kFontSmall, kKindLabels[k], S(2))) * 0.5f),
+                 fy + std::round((fh - LineHeight(kFontSmall)) * 0.5f), kKindLabels[k], chosen || hot ? White(1.0f) : kLabel, S(2));
+            if (hot && in.pressed && !chosen) {
+                g_panel.skinKind = k;
+                g_panel.scroll = g_panel.scrollTarget = 0;
+            }
+            kx += kw + S(8);
+        }
+        const float backW = S(110), backX = right - backW;
+        const bool backHot = in.Inside(backX, fy, backW, fh);
+        RoundedRect(backX, fy, backW, fh, S(5), backHot ? Dark(58, 58, 64, 1.0f) : Dark(34, 34, 38, 1.0f));
+        Text(kFontSmall, backX + std::round((backW - TextWidth(kFontSmall, "BACK", S(2))) * 0.5f),
+             fy + std::round((fh - LineHeight(kFontSmall)) * 0.5f), "BACK", White(1.0f), S(2));
+        if (backHot && in.pressed) {
+            g_panel.skinsOpen = false;
+            g_panel.skinFilterFocus = false;
+            g_panel.scroll = g_panel.scrollTarget = 0;
+        }
+        const float fx = kx + S(8), fw = backX - S(12) - fx;
+        const bool fieldHot = in.Inside(fx, fy, fw, fh);
+        if (in.pressed) {
+            if (fieldHot && !g_panel.skinFilterFocus) {
+                g_panel.skinFilterFocus = true;
+                ClearSearch();
+                PrimeTyping();
+            } else if (!fieldHot && g_panel.skinFilterFocus) {
+                g_panel.skinFilterFocus = false;
+            }
+        }
+        RoundedRect(fx - thin, fy - thin, fw + 2 * thin, fh + 2 * thin, S(5) + thin,
+                    g_panel.skinFilterFocus ? kAccent : (fieldHot ? kOutline : Dark(66, 66, 72, 1.0f)));
+        RoundedRect(fx, fy, fw, fh, S(5), Dark(30, 30, 33, 1.0f));
+        const float tx = fx + S(12), tty = fy + std::round((fh - LineHeight(kFontValue)) * 0.5f);
+        if (g_panel.skinFilter.empty() && !g_panel.skinFilterFocus)
+            Text(kFontValue, tx, tty, "Filter (name or pack)", Rgba(120, 120, 126, 1.0f), 0);
+        else
+            Text(kFontValue, tx, tty, g_panel.skinFilter.c_str(), White(1.0f), 0);
+        if (g_panel.skinFilterFocus && std::fmod(now, 1.0) < 0.6)
+            Rect(tx + TextWidth(kFontValue, g_panel.skinFilter.c_str(), 0) + S(2), tty, std::fmax(1.0f, S(2)), LineHeight(kFontValue),
+                 White(1.0f));
     } else if (rowsShown == 0 && searching) {
         char none[96];
         snprintf(none, sizeof none, "Nothing matches \"%s\"", g_panel.query.c_str());
@@ -5334,6 +5535,20 @@ void BuildPanel(int screenWidth, int screenHeight, const Input& in, double now)
         } else if (g_panel.tab == kTabSounds) {
             snprintf(readout, sizeof readout, "ENGINE SOUNDS ARE HEARD FROM THE NEXT TIME THE GAME STARTS   \xB7   "
                      "THE BRAKE SOUNDS RIGHT AWAY");
+        } else if (skinsPage) {
+            const char* status = setups::Status();
+            const std::string& bike = skins::Bike();
+            if (!OnTrack() && !setups::Busy())
+                snprintf(readout, sizeof readout, "SKINS GO ON ON A TRACK: THE GAME'S CONSOLE ISN'T THERE IN ITS MENUS");
+            else if (status[0] && (setups::Busy() || strstr(status, "PUT ON") || strstr(status, "PUTTING") || strstr(status, "FOR ")))
+                snprintf(readout, sizeof readout, "%s", status);
+            else if (skinKind == skins::kBike && !bike.empty())
+                snprintf(readout, sizeof readout, "SKINS FOR YOUR %s   \xB7   PUT ONE ON: IT SHOWS ONCE YOU REJOIN", UpperText(bike).c_str());
+            else
+                snprintf(readout, sizeof readout, "PUT ONE ON: IT SHOWS ONCE YOU REJOIN");
+        } else if (g_panel.tab == kTabExperimental) {
+            snprintf(readout, sizeof readout, "%s", cfg.shaders ? "STILL BEING WORKED ON   \xB7   OFF COSTS NOTHING"
+                                                                : "THESE NEED THE SHADERS ON (GRAPHICS TAB)");
         } else if (g_panel.tab == kTabOther) {
             snprintf(readout, sizeof readout, "DRAG THE MENU'S TOP EDGE TO MOVE IT, ITS BOTTOM RIGHT CORNER TO RESIZE IT");
         } else if (g_panel.tab == kTabGameplay) {
@@ -8907,6 +9122,11 @@ void OverlayFrame(HDC dc)
         char tab[8] = "";
         if (GetEnvironmentVariableA("MXCAM_TEST_MENU_TAB", tab, sizeof tab) > 0)
             g_panel.tab = Clamp(atoi(tab), 0, kTabCount - 1);
+        char skinsKind[8] = "";  // (the skin & gear selector open, on this kind)
+        if (GetEnvironmentVariableA("MXCAM_TEST_SKINS", skinsKind, sizeof skinsKind) > 0) {
+            g_panel.skinsOpen = true;
+            g_panel.skinKind = Clamp(atoi(skinsKind), 0, skins::kKinds - 1);
+        }
         char search[64] = "";
         if (GetEnvironmentVariableA("MXCAM_TEST_MENU_SEARCH", search, sizeof search) > 0)
             g_panel.search = search;
@@ -9023,8 +9243,10 @@ void OverlayFrame(HDC dc)
         FinishSetupRename(false, now);  // Esc while renaming a setup: its name stays, the menu stays
     } else if (focus && escape && g_panel.setupNameFocus) {
         g_panel.setupNameFocus = false;  // Esc while naming a setup: done typing, the menu stays
+    } else if (focus && escape && g_panel.skinFilterFocus) {
+        g_panel.skinFilterFocus = false;  // Esc in the skins' filter: done typing, the menu stays
     } else if (g_panel.closeRequest || (focus && g_panel.listening < 0 && g_panel.renaming < 0 && !g_panel.searchFocus &&
-                                        !g_panel.setupNameFocus && g_panel.setupRenaming.empty() &&
+                                        !g_panel.setupNameFocus && g_panel.setupRenaming.empty() && !g_panel.skinFilterFocus &&
                                         !g_panel.askSticky && !g_panel.askDefaults && !g_panel.askRestart && !g_panel.askCopy &&
                                         !g_panel.askReplayWarn && !g_panel.hexFocus && (menuKey || escape))) {
         g_panel.askSticky = false;
@@ -9051,7 +9273,7 @@ void OverlayFrame(HDC dc)
         in.activate = false;
     }
     if (g_panel.renaming >= 0 || g_panel.searchFocus || g_panel.setupNameFocus || !g_panel.setupRenaming.empty() ||
-        g_panel.hexFocus) {
+        g_panel.hexFocus || g_panel.skinFilterFocus) {
         // Keys type the name (or the search): none of them move around the menu.
         if (g_panel.hexFocus) {
             // (A colour's hex code: six hex digits; taken as soon as there are six.)
@@ -9087,6 +9309,10 @@ void OverlayFrame(HDC dc)
                 FinishSetupRename(false, now);
             else if (!focus || entered)
                 FinishSetupRename(true, now);
+        } else if (g_panel.skinFilterFocus) {
+            // (The skins' filter: any text; Enter is done typing. Off its page: never mind.)
+            if (!focus || TypeInto(g_panel.skinFilter, 40, now) || !g_panel.skinsOpen || g_panel.tab != kTabExperimental)
+                g_panel.skinFilterFocus = false;
         } else if (g_panel.setupNameFocus) {
             // (A setup's name: what the game's command takes - no spaces: those become '_'.)
             const bool entered = TypeInto(g_panel.setupName, 40, now);

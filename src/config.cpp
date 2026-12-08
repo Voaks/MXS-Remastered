@@ -308,6 +308,7 @@ std::vector<TunableValue> Tunables(const Config& c)
         { L"Leveling",  L"Steadiness",           c.steadiness },
         { L"Leveling",  L"LeanLimiter",          c.leanLimiter },
         { L"Leveling",  L"KeepFrontInView",      c.keepFrontInView },
+        { L"Leveling",  L"KeepViewMethod",       static_cast<double>(c.keepViewMethod) },
         { L"Air",       L"AirLooseness",         c.airLooseness },
         { L"Air",       L"WhipLock",             c.whipLock },
         { L"Look",      L"ControllerLook",       c.controllerLook ? 1.0 : 0.0 },
@@ -364,6 +365,16 @@ std::vector<TunableValue> Tunables(const Config& c)
         { L"Graphics",  L"DirtColor",            c.dirtColor },
         { L"Graphics",  L"DirtShade",            static_cast<double>(c.dirtShade) },
         { L"Graphics",  L"TilledDirt",           c.tilledDirt ? 1.0 : 0.0 },
+        { L"Graphics",  L"RealisticDirt",        c.realDirt },
+        { L"Graphics",  L"DirtDepth",            c.dirtDepth },
+        { L"Graphics",  L"LooseDirt",            c.looseDirt },
+        { L"Graphics",  L"TreadPrints",          c.treadPrints ? 1.0 : 0.0 },
+        { L"Graphics",  L"RiderBikeDetail",      c.modelDetail },
+        { L"Graphics",  L"SunLighting",          c.sunLight },
+        { L"Graphics",  L"Reflections",          c.modelReflections },
+        { L"Graphics",  L"BikeSharpness",        c.modelSharpness },
+        { L"Graphics",  L"JerseyFlow",           c.jerseyFlow },
+        { L"Graphics",  L"JerseyUntuck",         static_cast<double>(c.jerseyUntuck) },
         { L"Graphics",  L"ShadowSoftness",       c.shadowSoftness },
         { L"Graphics",  L"Headlight",            c.headlight },
         { L"Graphics",  L"HeadlightBeamDeg",     c.headlightBeamDeg },
@@ -570,6 +581,7 @@ void CopyTunables(const Config& from, Config& to)
     to.steadiness           = from.steadiness;
     to.leanLimiter          = from.leanLimiter;
     to.keepFrontInView      = from.keepFrontInView;
+    to.keepViewMethod       = from.keepViewMethod;
     to.airLooseness         = from.airLooseness;
     to.whipLock             = from.whipLock;
     to.controllerLook       = from.controllerLook;
@@ -627,6 +639,16 @@ void CopyTunables(const Config& from, Config& to)
     to.dirtColor            = from.dirtColor;
     to.dirtShade            = from.dirtShade;
     to.tilledDirt           = from.tilledDirt;
+    to.realDirt             = from.realDirt;
+    to.dirtDepth            = from.dirtDepth;
+    to.looseDirt            = from.looseDirt;
+    to.treadPrints          = from.treadPrints;
+    to.modelDetail          = from.modelDetail;
+    to.sunLight             = from.sunLight;
+    to.modelReflections     = from.modelReflections;
+    to.modelSharpness       = from.modelSharpness;
+    to.jerseyFlow           = from.jerseyFlow;
+    to.jerseyUntuck         = from.jerseyUntuck;
     to.shadowMapSize        = from.shadowMapSize;
     to.headlight            = from.headlight;
     to.headlightBeamDeg     = from.headlightBeamDeg;
@@ -944,6 +966,7 @@ Config ParseConfig(const Config& base)
     c.steadiness           = ReadDouble(L"Leveling", L"Steadiness", c.steadiness);
     c.leanLimiter          = Clamp(ReadDouble(L"Leveling", L"LeanLimiter", c.leanLimiter), 0.0, 1.0);
     c.keepFrontInView      = Clamp(ReadDouble(L"Leveling", L"KeepFrontInView", c.keepFrontInView), 0.0, 1.0);
+    c.keepViewMethod       = Clamp(ReadInt(L"Leveling", L"KeepViewMethod", c.keepViewMethod), 0, 1);
 
     c.airLooseness     = ReadDouble(L"Air", L"AirLooseness", c.airLooseness);
     c.whipLock         = ReadDouble(L"Air", L"WhipLock", c.whipLock);
@@ -1014,6 +1037,16 @@ Config ParseConfig(const Config& base)
     c.dirtColor = ReadDouble(L"Graphics", L"DirtColor", c.dirtColor);
     c.dirtShade = ReadInt(L"Graphics", L"DirtShade", c.dirtShade);
     c.tilledDirt = ReadInt(L"Graphics", L"TilledDirt", c.tilledDirt) != 0;
+    c.realDirt    = Clamp(ReadDouble(L"Graphics", L"RealisticDirt", c.realDirt), 0.0, 1.0);
+    c.dirtDepth   = Clamp(ReadDouble(L"Graphics", L"DirtDepth", c.dirtDepth), 0.0, 1.0);
+    c.looseDirt   = Clamp(ReadDouble(L"Graphics", L"LooseDirt", c.looseDirt), 0.0, 1.0);
+    c.treadPrints = ReadInt(L"Graphics", L"TreadPrints", c.treadPrints) != 0;
+    c.modelDetail      = Clamp(ReadDouble(L"Graphics", L"RiderBikeDetail", c.modelDetail), 0.0, 1.0);
+    c.sunLight         = Clamp(ReadDouble(L"Graphics", L"SunLighting", c.sunLight), 0.0, 1.0);
+    c.modelReflections = Clamp(ReadDouble(L"Graphics", L"Reflections", c.modelReflections), 0.0, 1.0);
+    c.modelSharpness   = Clamp(ReadDouble(L"Graphics", L"BikeSharpness", c.modelSharpness), 0.0, 1.0);
+    c.jerseyFlow       = Clamp(ReadDouble(L"Graphics", L"JerseyFlow", c.jerseyFlow), 0.0, 1.0);
+    c.jerseyUntuck     = Clamp(ReadInt(L"Graphics", L"JerseyUntuck", c.jerseyUntuck), 0, 2);
     c.shadowMap        = ReadInt(L"Graphics", L"ShadowMap", c.shadowMap) != 0;
     // Shadow distance in real metres (ShadowDistanceM). The old ShadowDistance was used in the
     // game's own unit, feet, though it said metres: read as that, so it covers what it did.
@@ -1217,6 +1250,8 @@ Config ParseConfig(const Config& base)
     c.groundBrightness     = Clamp(c.groundBrightness, 1.0, 3.0);
     c.dirtColor            = Clamp(c.dirtColor, 0.0, 2.0);
     c.dirtShade            = Clamp(c.dirtShade, 0, 2);
+    c.jerseyUntuck         = Clamp(c.jerseyUntuck, 0, 2);
+    c.keepViewMethod       = Clamp(c.keepViewMethod, 0, 1);
     c.headlight            = Clamp(c.headlight, 0.0, 1.0);
     c.headlightBeamDeg     = Clamp(c.headlightBeamDeg, 5.0, 90.0);
     c.headlightForward     = Clamp(c.headlightForward, -3.0, 3.0);

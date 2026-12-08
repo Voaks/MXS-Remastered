@@ -802,7 +802,23 @@ int main(int argc, char** argv)
             printf("    the bike's fragment shader from %s (%zu bytes)\n", file, text.size());
         }
     }
-    const GLuint bike = Build(kBikeVertex, bikeFragment.c_str(), "vattr_position");
+    // (MXCAM_TEST_BIKE_VS=<file>: its vertex shader from a file too - the game's, with the skinning the jersey flow
+    // goes in; only to see it compile and link: the scene's draws don't feed its bones.)
+    std::string bikeVertex = kBikeVertex;
+    if (const char* file = getenv("MXCAM_TEST_BIKE_VS")) {
+        FILE* in = nullptr;
+        if (fopen_s(&in, file, "rb") == 0 && in) {
+            std::string text;
+            char buffer[4096];
+            size_t got;
+            while ((got = fread(buffer, 1, sizeof buffer, in)) > 0)
+                text.append(buffer, got);
+            fclose(in);
+            bikeVertex = text;
+            printf("    the bike's vertex shader from %s (%zu bytes)\n", file, text.size());
+        }
+    }
+    const GLuint bike = Build(bikeVertex.c_str(), bikeFragment.c_str(), "vattr_position");
     Check(bike != 0, "the bike shader (with the tire dirt the mod puts in it) compiles and links");
     const GLint bMv = bike ? gl.GetUniformLocation(bike, "u_modelview") : -1;
     const GLint bProj = bike ? gl.GetUniformLocation(bike, "u_projection") : -1;

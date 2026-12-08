@@ -133,6 +133,9 @@ bool OwnPosition(double position[3]);
 // Game units in a metre (measured from the bike: MX Simulator's are feet), and the camera projection's
 // cot of half its vertical and horizontal field of view (false before one is known).
 double GameUnitsPerMetre();
+// The game's own field of view (its projection before Keep bike in view widened it): as CameraFieldOfView.
+void NoteGameFieldOfView(double cotHalfY, double cotHalfX);
+bool GameFieldOfView(double& cotHalfY, double& cotHalfX);
 bool CameraFieldOfView(double& cotHalfY, double& cotHalfX);
 // The tip of your bike's front fender in the bike model's own space (game units), from its front axle as
 // learnt for the headlight (true), or, before that is known, a usual place ahead of and below the eyes;
@@ -202,6 +205,8 @@ struct WetLook {
     float up[3] = { 0.0f, 1.0f, 0.0f };    // the world's up in the drawn view (eye space)
 };
 bool GetWetLook(WetLook& out);
+// The world's up in the drawn view (eye space), this frame's (the bike shader's experimental look).
+bool ViewUpEye(float up[3]);
 // This frame's camera (the game's view), once the 3D scene has started.
 bool FrameRawView(double raw[16]);
 // The one it's drawn with (after the helmet cam's correction: an uploaded u_modelview is

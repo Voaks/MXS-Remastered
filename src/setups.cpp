@@ -20,6 +20,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <mutex>
 #include <thread>
 #include <unordered_map>
@@ -675,6 +676,81 @@ struct PendingPaste {
 };
 PendingPaste g_paste;
 
+// Lines of your own setup being changed (ChangeOwnLines): the game writes it out (kOwnSetup), the lines are
+// changed there, the game reads it back, the file goes.
+struct PendingLines {
+    bool        active = false;
+    bool        reading = false;   // (the game reading it back now)
+    bool        readNext = false;  // (written and changed: read it back once this command's finished)
+    std::vector<std::pair<std::string, std::string>> lines;
+    std::string what;
+};
+PendingLines g_lines;
+int          g_linesDone = 0;
+
+// Your setup as the game wrote it, the lines changed (or added, if it had none of them). False: not done.
+bool ChangeLinesIn(const std::filesystem::path& file, const std::vector<std::pair<std::string, std::string>>& lines)
+{
+    std::ifstream in(file, std::ios::binary);
+    if (!in)
+        return false;
+    std::vector<std::string> text;
+    std::string line;
+    while (std::getline(in, line)) {
+        if (!line.empty() && line.back() == '\r')
+            line.pop_back();
+        text.push_back(line);
+    }
+    in.close();
+    if (text.empty())
+        return false;
+    for (const auto& [key, value] : lines) {
+        bool found = false;
+        for (std::string& l : text)
+            if (l.compare(0, key.size() + 1, key + "=") == 0) {
+                l = key + "=" + value;
+                found = true;
+            }
+        if (!found)
+            text.push_back(key + "=" + value);
+    }
+    std::ofstream out(file, std::ios::binary | std::ios::trunc);
+    if (!out)
+        return false;
+    for (const std::string& l : text)
+        out << l << "\n";
+    return static_cast<bool>(out);
+}
+
+// A step of the change done (the game wrote it, or read it back - or didn't).
+void FinishLinesStep(bool done, const std::string& answer)
+{
+    const std::filesystem::path own = std::filesystem::path(Folder()) / kOwnSetup;
+    std::error_code error;
+    if (!done) {
+        snprintf(g_status, sizeof g_status, "COULDN'T PUT ON %s%s%s", Upper(g_lines.what).c_str(), answer.empty() ? "" : " - THE GAME SAYS: ",
+                 Upper(answer).c_str());
+        std::filesystem::remove(own, error);
+        g_lines.active = false;
+        return;
+    }
+    if (!g_lines.reading) {
+        if (!ChangeLinesIn(own, g_lines.lines)) {
+            snprintf(g_status, sizeof g_status, "COULDN'T CHANGE YOUR SETUP FOR %s", Upper(g_lines.what).c_str());
+            std::filesystem::remove(own, error);
+            g_lines.active = false;
+            return;
+        }
+        g_lines.readNext = true;  // (read back once the console's closed: Update)
+        return;
+    }
+    std::filesystem::remove(own, error);
+    g_lines.active = false;
+    ++g_linesDone;
+    snprintf(g_status, sizeof g_status, "%s PUT ON - IT SHOWS ONCE YOU REJOIN", Upper(g_lines.what).c_str());
+    Log("setups: %s put on (your setup's lines changed and read back)", g_lines.what.c_str());
+}
+
 // The game wrote your own setup (or didn't): the shared one written from it, the temporary file gone.
 void FinishPaste(bool written, const std::string& answer)
 {
@@ -783,6 +859,26 @@ const char* Delete(const std::string& name)
     return nullptr;
 }
 
+bool ChangeOwnLines(const std::vector<std::pair<std::string, std::string>>& lines, const std::string& what, double now)
+{
+    if (Busy() || g_paste.active || g_lines.active || lines.empty())
+        return false;
+    for (const auto& [key, value] : lines)
+        if (key.empty() || value.find_first_of("\r\n") != std::string::npos)
+            return false;
+    if (!Send(kOwnSetupName, true, now))
+        return false;
+    g_lines = PendingLines{};
+    g_lines.active = true;
+    g_lines.lines = lines;
+    g_lines.what = what;
+    snprintf(g_status, sizeof g_status, "READING YOUR SETUP FOR %s...", Upper(what).c_str());
+    Log("setups: putting on %s: your setup written out first", what.c_str());
+    return true;
+}
+
+int ChangedLines() { return g_linesDone; }
+
 bool Load(const std::string& name, double now) { return Send(name, false, now); }
 bool Save(const std::string& name, double now) { return Send(name, true, now); }
 
@@ -834,6 +930,8 @@ void Update(void* windowHandle, double now)
             const bool done = upper.find(g_writing ? "WRITTEN" : "UPDATED") != std::string::npos;
             if (g_paste.active && g_name == kOwnSetupName) {
                 FinishPaste(done, done ? std::string() : answer);  // (a paste: its shared setup written now)
+            } else if (g_lines.active && g_name == kOwnSetupName) {
+                FinishLinesStep(done, done ? std::string() : answer);  // (a skin: its line changed, or put on now)
             } else if (done) {
                 g_current = g_name;
                 g_listedAt = -10.0;  // (a new one in the list)
@@ -847,10 +945,23 @@ void Update(void* windowHandle, double now)
             // opened, and Esc out on the track opens the game's own menu.
             Press(window, VK_ESCAPE);
             g_step = Step::Idle;
+            if (g_lines.active && g_lines.readNext) {  // (the changed setup read back: the console's next command)
+                g_lines.readNext = false;
+                g_lines.reading = true;
+                if (!Send(kOwnSetupName, false, now))
+                    FinishLinesStep(false, std::string());
+                else
+                    snprintf(g_status, sizeof g_status, "PUTTING ON %s...", Upper(g_lines.what).c_str());
+            }
         } else if (since > 4.0) {
             snprintf(g_status, sizeof g_status, "NO ANSWER FROM THE GAME - ITS CONSOLE MAY NOT BE OPEN HERE (TRY ON A TRACK)");
             Log("setups: no answer in the game's log for \"%s\"", g_command.c_str());
             g_paste.active = false;
+            if (g_lines.active) {
+                std::error_code error;
+                std::filesystem::remove(std::filesystem::path(Folder()) / kOwnSetup, error);
+                g_lines.active = false;
+            }
             g_step = Step::Idle;
         }
         break;

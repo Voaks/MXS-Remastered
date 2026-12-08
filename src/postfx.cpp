@@ -107,6 +107,7 @@ constexpr GLenum kLinkStatus                = 0x8B82;
 constexpr GLenum kInfoLogLength             = 0x8B84;
 constexpr GLenum kCurrentProgram            = 0x8B8D;
 constexpr GLenum kTexture0                  = 0x84C0;
+constexpr GLenum kTexture2DArray            = 0x8C1A;  // GL_TEXTURE_2D_ARRAY (EXPERIMENTAL dirt's two layers)
 constexpr GLenum kActiveTexture             = 0x84E0;
 constexpr GLenum kVertexArrayBinding        = 0x85B5;
 constexpr GLenum kSamplerBinding            = 0x8919;
@@ -205,6 +206,7 @@ struct GLApi {
     void   (APIENTRY* ReadPixels)(GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void*);
     void   (APIENTRY* GenerateMipmap)(GLenum);
     void   (APIENTRY* BindSampler)(GLuint, GLuint);  // optional (GL 3.3)
+    void   (APIENTRY* TexImage3D)(GLenum, GLint, GLint, GLsizei, GLsizei, GLsizei, GLint, GLenum, GLenum, const void*);  // (EXPERIMENTAL dirt)
     decltype(&::glScissor)             Scissor;
     // Optional (GL 3.2): reading the depth back without waiting for it (FillTerrainFromDepth).
     void*  (APIENTRY* FenceSync)(GLenum, GLbitfield);
@@ -311,6 +313,7 @@ bool LoadGL()
     MXCAM_LOAD(Scissor, "glScissor");
 #undef MXCAM_LOAD
     g_gl.BindSampler = reinterpret_cast<decltype(g_gl.BindSampler)>(GetRealGLFunction("glBindSampler"));
+    g_gl.TexImage3D = reinterpret_cast<decltype(g_gl.TexImage3D)>(GetRealGLFunction("glTexImage3D"));
     g_gl.FenceSync = reinterpret_cast<decltype(g_gl.FenceSync)>(GetRealGLFunction("glFenceSync"));
     g_gl.GenQueries = reinterpret_cast<decltype(g_gl.GenQueries)>(GetRealGLFunction("glGenQueries"));
     g_gl.BeginQuery = reinterpret_cast<decltype(g_gl.BeginQuery)>(GetRealGLFunction("glBeginQuery"));
@@ -522,6 +525,8 @@ struct Resources {
     GLuint  shadowFbo = 0, shadowMap = 0;          // depth seen from the sun
     GLuint  till = 0;                              // tilled dirt's rows (tilled.h: across, how surely)
     GLuint  textured[2] = {}, texturedFrag[2] = {}; // Dirt texture woodchip, rocky: their detail and fragments (made when chosen)
+    GLuint  realDirt = 0;                          // EXPERIMENTAL dirt: a 2D array, realistic dirt (layer 0) and loose dirt (1) (MakeExpDirt)
+    bool    realDirtTried = false;
     unsigned tillGeneration = 0;                   // (the map it was cleared for)
     Target  marks;                                 // tire marks: the map of the ground around you (TireMarks)
     bool    marksCleared = false;
@@ -1111,6 +1116,277 @@ bool MakeTexturedDirt(int which)
     return true;
 }
 
+// ---- EXPERIMENTAL: realistic dirt (Config::realDirt, dirtDepth) -------------------------------------
+// The dirt close up as a photo of a track has it: firm soil, fine and gritty, a little uneven, pitted here
+// and there, with grit (single grains, light and dark), small pebbles half sunk in it, fewer bigger ones and
+// a few stones - rounded-angular, their corners worn - each its own tone. 512 texels a tile, laid at about
+// 0.6 m a tile (kPatternReal): ~1.2 mm a texel, grit 1-2 mm, pebbles 2-7 mm, stones 1-1.5 cm. RGBA: the
+// normal (x, y, centred on 0.5), the height (0 the deepest, 1 the highest: the parallax marches it) and the
+// tone (0.5 the soil's own; the gaps between stones darkened in it, as little light gets in there).
+constexpr int kRealDirtSize = 512;
+
+std::vector<uint8_t> MakeRealDirtTexture(int n)
+{
+    FragField f(n);
+    for (int y = 0; y < n; ++y)
+        for (int x = 0; x < n; ++x) {
+            const double u = double(x) / n, v = double(y) / n;
+            const double fbm = Fbm(u, v, 6, 4, 0x2EA1U), grain = ValueNoise(u * 256, v * 256, 256, 0x6A11U);
+            const double crumbs = ValueNoise(u * 64, v * 64, 64, 0x0C7BU);
+            f.height[f.At(x, y)] = fbm * 0.16 + crumbs * 0.05 + grain * 0.04;
+            f.tone[f.At(x, y)] = 0.5 + (fbm - 0.5) * 0.22 + (crumbs - 0.5) * 0.12 + (grain - 0.5) * 0.16;
+        }
+    uint32_t seed = 31337;
+    auto random = [&seed]() { seed = Hash(seed + 0x9E3779B9U); return (seed & 0xFFFFFF) / 16777215.0; };
+    // Pits: small hollows a grain or a stone came out of.
+    for (int p = 0; p < 700; ++p) {
+        const double cx = random() * n, cy = random() * n, r = 1.0 + random() * 2.2, depth = 0.05 + random() * 0.07;
+        const int reach = static_cast<int>(std::ceil(r)) + 1;
+        for (int dy = -reach; dy <= reach; ++dy)
+            for (int dx = -reach; dx <= reach; ++dx) {
+                const int px = static_cast<int>(std::floor(cx)) + dx, py = static_cast<int>(std::floor(cy)) + dy;
+                const double ex = px + 0.5 - cx, ey = py + 0.5 - cy, d = std::sqrt(ex * ex + ey * ey) / r;
+                if (d >= 1.0)
+                    continue;
+                const size_t i = f.At(px, py);
+                f.height[i] -= depth * (1.0 - d * d);
+                f.tone[i] -= 0.1 * (1.0 - d);
+            }
+    }
+    // Grit: single grains, light and dark, standing a hair above the soil.
+    for (int p = 0; p < 14000; ++p) {
+        const size_t i = f.At(static_cast<int>(random() * n), static_cast<int>(random() * n));
+        f.tone[i] = random() < 0.55 ? 0.72 + random() * 0.25 : 0.12 + random() * 0.2;
+        f.height[i] += 0.015 + random() * 0.035;
+    }
+    // Pebbles and stones: half sunk in the soil where they lie (their top over the soil there), rounded-angular.
+    const auto Stone = [&](double radius, double lift, double rounding, double toneLow, double toneHigh) {
+        const double cx = random() * n, cy = random() * n;
+        const Shard s = MakeShard(radius, 6 + static_cast<int>(random() * 3), random);
+        const double tx = (random() - 0.5) * 0.04, ty = (random() - 0.5) * 0.04;
+        const double tone = toneLow + random() * (toneHigh - toneLow), base = f.height[f.At(static_cast<int>(cx), static_cast<int>(cy))];
+        const double worn = std::fmax(1.0, radius * rounding);
+        f.Lay(cx, cy, s.reach, [&s](double x, double y) { return ShardDistance(s, x, y); },
+              [=](double x, double y, double in) {
+                  const double t = std::fmin(in / worn, 1.0);
+                  return base + lift * std::sqrt(t * (2.0 - t)) + tx * x + ty * y;
+              },
+              0.0);
+        // (Its own tone, fading into the soil over its edge texel: no hard rim.)
+        const int reach = static_cast<int>(std::ceil(s.reach)) + 1;
+        for (int dy = -reach; dy <= reach; ++dy)
+            for (int dx = -reach; dx <= reach; ++dx) {
+                const int px = static_cast<int>(std::floor(cx)) + dx, py = static_cast<int>(std::floor(cy)) + dy;
+                const double in = -ShardDistance(s, px + 0.5 - cx, py + 0.5 - cy);
+                if (in <= -0.5)
+                    continue;
+                const size_t i = f.At(px, py);
+                const double k = Clamp(in + 0.5, 0.0, 1.0);
+                f.tone[i] += (tone - f.tone[i]) * k;
+            }
+    };
+    for (int p = 0; p < 1500; ++p)  // small pebbles
+        Stone(1.2 + random() * 1.8, 0.06 + random() * 0.12, 0.7, 0.25, 0.9);
+    for (int p = 0; p < 260; ++p)   // pebbles
+        Stone(3.0 + random() * 3.0, 0.15 + random() * 0.18, 0.55, 0.2, 0.85);
+    for (int p = 0; p < 28; ++p)    // stones
+        Stone(7.0 + random() * 6.0, 0.3 + random() * 0.22, 0.45, 0.3, 0.8);
+
+    // Heights to 0..1; the hollows' darkness (how far below the ground round it, over ~4 texels) into the tone.
+    double lo = 1e9, hi = -1e9;
+    for (double h : f.height) {
+        lo = std::fmin(lo, h);
+        hi = std::fmax(hi, h);
+    }
+    std::vector<double> h(f.height.size()), blur(h.size()), pass(h.size());
+    for (size_t i = 0; i < h.size(); ++i)
+        h[i] = (f.height[i] - lo) / std::fmax(hi - lo, 1e-9);
+    blur = h;
+    for (int round = 0; round < 2; ++round) {
+        for (int y = 0; y < n; ++y)
+            for (int x = 0; x < n; ++x) {
+                double sum = 0;
+                for (int k = -4; k <= 4; ++k)
+                    sum += blur[f.At(x + k, y)];
+                pass[f.At(x, y)] = sum / 9.0;
+            }
+        for (int y = 0; y < n; ++y)
+            for (int x = 0; x < n; ++x) {
+                double sum = 0;
+                for (int k = -4; k <= 4; ++k)
+                    sum += pass[f.At(x, y + k)];
+                blur[f.At(x, y)] = sum / 9.0;
+            }
+    }
+    std::vector<uint8_t> rgba(h.size() * 4);
+    const auto Byte = [](double v) { return static_cast<uint8_t>(Clamp(v, 0.0, 1.0) * 255.0 + 0.5); };
+    const auto H = [&](int x, int y) { return h[f.At(x, y)]; };
+    for (int y = 0; y < n; ++y)
+        for (int x = 0; x < n; ++x) {
+            const double strength = 7.0;
+            const Vec3 normal = Normalize(Vec3{ -(H(x + 1, y) - H(x - 1, y)) * strength, -(H(x, y + 1) - H(x, y - 1)) * strength, 1.0 });
+            const size_t i = f.At(x, y);
+            const double hollow = Clamp((blur[i] - h[i]) * 3.0, 0.0, 0.45);
+            uint8_t* out = &rgba[i * 4];
+            out[0] = Byte(normal.x * 0.5 + 0.5);
+            out[1] = Byte(normal.y * 0.5 + 0.5);
+            out[2] = Byte(h[i]);
+            out[3] = Byte(f.tone[i] - hollow * 0.7);
+        }
+    return rgba;
+}
+
+// Loose dirt (Config::looseDirt): a berm's face of freshly turned dirt as a photo has it - a heap of clods and
+// crumbs of every size piled on one another (big clods 1.5-3 cm, smaller ones, crumbs of a few millimetres, loose
+// grains), each resting on what's under it, broken and rough on top, with deep dark gaps between them. 512 texels a
+// tile at ~0.8 m a tile (kPatternLoose): ~1.6 mm a texel. The same RGBA as the realistic dirt's.
+std::vector<uint8_t> MakeLooseDirtTexture(int n)
+{
+    FragField f(n);
+    for (int y = 0; y < n; ++y)
+        for (int x = 0; x < n; ++x) {
+            const double u = double(x) / n, v = double(y) / n;
+            const double fbm = Fbm(u, v, 6, 4, 0x7A5EU), grain = ValueNoise(u * 256, v * 256, 256, 0x1F0EU);
+            f.height[f.At(x, y)] = fbm * 0.2 + grain * 0.04;
+            f.tone[f.At(x, y)] = 0.42 + (fbm - 0.5) * 0.2 + (grain - 0.5) * 0.2;
+        }
+    uint32_t seed = 4711;
+    auto random = [&seed]() { seed = Hash(seed + 0x9E3779B9U); return (seed & 0xFFFFFF) / 16777215.0; };
+    // (Rough on top: a fine noise over every clod, so none reads as a smooth pebble.)
+    std::vector<double> rough(f.height.size());
+    for (int y = 0; y < n; ++y)
+        for (int x = 0; x < n; ++x)
+            rough[f.At(x, y)] = ValueNoise(double(x) / n * 128, double(y) / n * 128, 128, 0x5C0BU) * 0.6 +
+                                ValueNoise(double(x) / n * 256, double(y) / n * 256, 256, 0x77A1U) * 0.4;
+    const auto Clod = [&](double radius, double lift, double toneLow, double toneHigh) {
+        const double cx = random() * n, cy = random() * n;
+        const Shard s = MakeShard(radius, 5 + static_cast<int>(random() * 4), random);
+        const double tone = toneLow + random() * (toneHigh - toneLow);
+        // (Resting on what's under it: its base a little below the pile's top there.)
+        const double base = f.height[f.At(static_cast<int>(cx), static_cast<int>(cy))] * 0.9;
+        const double worn = std::fmax(1.0, radius * 0.55), bumpy = 0.18 * lift;
+        f.Lay(cx, cy, s.reach, [&s](double x, double y) { return ShardDistance(s, x, y); },
+              [&, base, lift, worn, bumpy, cx, cy](double x, double y, double in) {
+                  const double t = std::fmin(in / worn, 1.0);
+                  const int px = static_cast<int>(std::floor(cx + x)), py = static_cast<int>(std::floor(cy + y));
+                  return base + lift * std::sqrt(t * (2.0 - t)) + bumpy * (rough[f.At(px, py)] - 0.5) * t;
+              },
+              0.0);
+        const int reach = static_cast<int>(std::ceil(s.reach)) + 1;
+        for (int dy = -reach; dy <= reach; ++dy)
+            for (int dx = -reach; dx <= reach; ++dx) {
+                const int px = static_cast<int>(std::floor(cx)) + dx, py = static_cast<int>(std::floor(cy)) + dy;
+                const double in = -ShardDistance(s, px + 0.5 - cx, py + 0.5 - cy);
+                if (in <= -0.5)
+                    continue;
+                const size_t i = f.At(px, py);
+                f.tone[i] += (tone - f.tone[i]) * Clamp(in + 0.5, 0.0, 1.0);
+            }
+    };
+    // Biggest first, then smaller ones over and between them (as a pile settles), crumbs last.
+    for (int p = 0; p < 150; ++p)
+        Clod(9.0 + random() * 9.0, 0.3 + random() * 0.25, 0.4, 0.62);
+    for (int p = 0; p < 900; ++p)
+        Clod(4.0 + random() * 5.0, 0.16 + random() * 0.14, 0.38, 0.66);
+    for (int p = 0; p < 4500; ++p)
+        Clod(1.4 + random() * 2.6, 0.06 + random() * 0.08, 0.35, 0.72);
+    for (int p = 0; p < 12000; ++p) {  // loose grains
+        const size_t i = f.At(static_cast<int>(random() * n), static_cast<int>(random() * n));
+        f.tone[i] = random() < 0.5 ? 0.62 + random() * 0.25 : 0.1 + random() * 0.18;
+        f.height[i] += 0.01 + random() * 0.03;
+    }
+    // As the realistic dirt's: heights to 0..1, the gaps' darkness into the tone (deeper here: a heap's gaps are).
+    double lo = 1e9, hi = -1e9;
+    for (double h : f.height) {
+        lo = std::fmin(lo, h);
+        hi = std::fmax(hi, h);
+    }
+    std::vector<double> h(f.height.size()), blur(h.size()), pass(h.size());
+    for (size_t i = 0; i < h.size(); ++i)
+        h[i] = (f.height[i] - lo) / std::fmax(hi - lo, 1e-9);
+    blur = h;
+    for (int round = 0; round < 2; ++round) {
+        for (int y = 0; y < n; ++y)
+            for (int x = 0; x < n; ++x) {
+                double sum = 0;
+                for (int k = -5; k <= 5; ++k)
+                    sum += blur[f.At(x + k, y)];
+                pass[f.At(x, y)] = sum / 11.0;
+            }
+        for (int y = 0; y < n; ++y)
+            for (int x = 0; x < n; ++x) {
+                double sum = 0;
+                for (int k = -5; k <= 5; ++k)
+                    sum += pass[f.At(x, y + k)];
+                blur[f.At(x, y)] = sum / 11.0;
+            }
+    }
+    std::vector<uint8_t> rgba(h.size() * 4);
+    const auto Byte = [](double v) { return static_cast<uint8_t>(Clamp(v, 0.0, 1.0) * 255.0 + 0.5); };
+    const auto H = [&](int x, int y) { return h[f.At(x, y)]; };
+    for (int y = 0; y < n; ++y)
+        for (int x = 0; x < n; ++x) {
+            const double strength = 6.0;
+            const Vec3 normal = Normalize(Vec3{ -(H(x + 1, y) - H(x - 1, y)) * strength, -(H(x, y + 1) - H(x, y - 1)) * strength, 1.0 });
+            const size_t i = f.At(x, y);
+            const double hollow = Clamp((blur[i] - h[i]) * 4.0, 0.0, 0.6);
+            uint8_t* out = &rgba[i * 4];
+            out[0] = Byte(normal.x * 0.5 + 0.5);
+            out[1] = Byte(normal.y * 0.5 + 0.5);
+            out[2] = Byte(h[i]);
+            out[3] = Byte(f.tone[i] + 0.08 - hollow * 0.75);
+        }
+    return rgba;
+}
+
+// Both EXPERIMENTAL dirt textures, as one 2D array (layer 0 realistic dirt, 1 loose dirt: the composite has no
+// texture unit left for a second one). Made the first time either is wanted (~150 ms, once).
+bool MakeExpDirt()
+{
+    if (g_res.realDirt)
+        return true;
+    if (g_res.realDirtTried || !g_gl.TexImage3D)
+        return false;
+    g_res.realDirtTried = true;
+    std::vector<uint8_t> pixels = MakeRealDirtTexture(kRealDirtSize);
+    const std::vector<uint8_t> loose = MakeLooseDirtTexture(kRealDirtSize);
+    pixels.insert(pixels.end(), loose.begin(), loose.end());
+    GLint alignment = 4, rowLength = 0, skipRows = 0, skipPixels = 0;
+    g_gl.GetIntegerv(GL_UNPACK_ALIGNMENT, &alignment);
+    g_gl.GetIntegerv(GL_UNPACK_ROW_LENGTH, &rowLength);
+    g_gl.GetIntegerv(GL_UNPACK_SKIP_ROWS, &skipRows);
+    g_gl.GetIntegerv(GL_UNPACK_SKIP_PIXELS, &skipPixels);
+    g_gl.PixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    g_gl.PixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+    g_gl.PixelStorei(GL_UNPACK_SKIP_ROWS, 0);
+    g_gl.PixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
+    DrainErrors();
+    g_gl.GenTextures(1, &g_res.realDirt);
+    g_gl.BindTexture(kTexture2DArray, g_res.realDirt);
+    g_gl.TexImage3D(kTexture2DArray, 0, GL_RGBA8, kRealDirtSize, kRealDirtSize, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+    g_gl.GenerateMipmap(kTexture2DArray);
+    g_gl.TexParameteri(kTexture2DArray, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    g_gl.TexParameteri(kTexture2DArray, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    g_gl.TexParameteri(kTexture2DArray, GL_TEXTURE_WRAP_S, GL_REPEAT);
+    g_gl.TexParameteri(kTexture2DArray, GL_TEXTURE_WRAP_T, GL_REPEAT);
+    const bool ok = g_gl.GetError() == GL_NO_ERROR;
+    g_gl.TexParameterf(kTexture2DArray, kTextureMaxAnisotropy, 8.0f);
+    DrainErrors();
+    g_gl.BindTexture(kTexture2DArray, 0);
+    g_gl.PixelStorei(GL_UNPACK_SKIP_PIXELS, skipPixels);
+    g_gl.PixelStorei(GL_UNPACK_SKIP_ROWS, skipRows);
+    g_gl.PixelStorei(GL_UNPACK_ROW_LENGTH, rowLength);
+    g_gl.PixelStorei(GL_UNPACK_ALIGNMENT, alignment);
+    if (!ok) {
+        g_gl.DeleteTextures(1, &g_res.realDirt);
+        g_res.realDirt = 0;
+        Log("postfx: the experimental dirt textures couldn't be made (a texture array): realistic and loose dirt stay off");
+        return false;
+    }
+    Log("postfx: experimental dirt textures made (realistic, loose)");
+    return true;
+}
+
 // ---- WEATHER autumn: the leaf litter --------------------------------------------------------------------
 // A maple leaf's outline in its own square (-1..1, the stem at -y, the tip at +y): > 0 inside (the shaders'
 // LeafShape, the same).
@@ -1619,7 +1895,9 @@ bool DirtRecolorOn(const Config& cfg) { return DirtColorOn(cfg) || cfg.dirtShade
 // Tilled dirt (Config::tilledDirt).
 bool TilledOn(const Config& cfg) { return cfg.shaders && cfg.tilledDirt; }
 // Anything told apart as dirt (not sand, not grass): it needs the light's colour on the ground.
-bool DirtOnlyOn(const Config& cfg) { return DirtRecolorOn(cfg) || TilledOn(cfg); }
+// EXPERIMENTAL realistic dirt or loose dirt on slopes (Config::realDirt, looseDirt): the dirt alone, too.
+bool ExperimentalDirtOn(const Config& cfg) { return cfg.shaders && (cfg.realDirt > 0.0 || cfg.looseDirt > 0.0); }
+bool DirtOnlyOn(const Config& cfg) { return DirtRecolorOn(cfg) || TilledOn(cfg) || ExperimentalDirtOn(cfg); }
 void UploadTilled(int unit);  // (below, with the rest of tilled dirt)
 float g_dirtLight[3] = { 1.0f, 1.0f, 1.0f };  // takes the light's colour out of the ground's (NoteGroundLightColor)
 
@@ -7623,6 +7901,22 @@ void Render(int w, int h)
             Bind(p, "u_leafTex", 15, leaves ? g_res.leafTex : 0);
             g_gl.Uniform1f(p["u_leaves"], leaves ? static_cast<float>(cfg.leafAmount) : 0.0f);
         }
+        {
+            // EXPERIMENTAL: realistic dirt and its depth, loose dirt on slopes, tread prints (the texture made the
+            // first time realistic dirt is wanted; loose dirt and the prints are worked out in the shader).
+            const bool made = (cfg.realDirt > 0.0 || cfg.looseDirt > 0.0) && MakeExpDirt();
+            g_gl.ActiveTexture(kTexture0 + 8);
+            g_gl.BindTexture(kTexture2DArray, made ? g_res.realDirt : 0);  // (unbound again after the draw)
+            if (g_gl.BindSampler)
+                g_gl.BindSampler(8, 0);
+            g_gl.Uniform1i(p["u_realTex"], 8);
+            g_gl.Uniform1f(p["u_real"], made ? static_cast<float>(cfg.realDirt) : 0.0f);
+            g_gl.Uniform1f(p["u_realDepth"], made ? static_cast<float>(cfg.dirtDepth) : 0.0f);
+            g_gl.Uniform1f(p["u_loose"], made ? static_cast<float>(cfg.looseDirt) : 0.0f);
+            g_gl.Uniform1f(p["u_tread"], cfg.treadPrints ? 1.0f : 0.0f);
+            // (Realistic sun lighting: faded out as the sun goes down with a time of day set.)
+            g_gl.Uniform1f(p["u_sunLook"], static_cast<float>(cfg.sunLight * (tod ? Clamp((sky.day - 0.1) / 0.4, 0.0, 1.0) : 1.0)));
+        }
         Bind(p, "u_skyShot", 9, g_res.skyShot);
         g_gl.Uniform1f(p["u_skyShotOn"], g_frame.skyShot ? 1.0f : 0.0f);
         Bind(p, "u_seeShot", 10, g_res.seeShot);
@@ -7834,14 +8128,17 @@ void Render(int w, int h)
             const double ds = cfg.dirtScale > 0.0 ? cfg.dirtScale : 1.0, m = g_unitsPerMetre;
             // (Then: the rain's puddles, coarse and fine, and the grid of its rings in them; and the snow's
             // lumps (10 times this both ways in the shader: ~30 cm), its ripples (25 times this across: ~8 cm),
-            // its grain, and three spare.)
+            // its grain; EXPERIMENTAL realistic dirt near and wide, and loose dirt's clumps.)
             const double freqs[] = { 0.6 / ds, 2.6 / ds, 0.16 / ds, 0.012 / ds, 0.0035 / ds, 5.2 / ds,
                                      30.0 / m, 40.0 / m, 0.3 / m, 1.6 / m, 5.0 / m, 0.25 / m, 0.9 / m, 4.0 / m,
-                                     0.3 / m, 0.48 / m, 3.3 / m, 0.06 / m, 0.18 / m, 0.5 / m,
+                                     0.3 / m, 0.48 / m, 3.3 / m,
+                                     1.0 / (0.6 * m), 1.0 / (2.3 * m),  // (EXPERIMENTAL realistic dirt: a tile near, and wide)
+                                     1.0 / (0.8 * m),                   // (loose dirt: a tile of its heap)
                                      1.4 / m,    // (tilled dirt's clumps)
-                                     1.0 / m, 1.37 / m };  // (autumn's leaf litter: its two layers)
-            constexpr int kPatterns = 23;
-            static_assert(sizeof freqs / sizeof freqs[0] == kPatterns, "postfx_shaders.h: u_freq[23]");
+                                     1.0 / m, 1.37 / m,  // (autumn's leaf litter: its two layers)
+                                     1.0 / (0.45 * m) };  // (tread prints: the cells their rows are laid out from)
+            constexpr int kPatterns = 24;
+            static_assert(sizeof freqs / sizeof freqs[0] == kPatterns, "postfx_shaders.h: u_freq[24]");
             static std::string kFreq[kPatterns], kWhole[kPatterns], kFraction[kPatterns];
             if (kFreq[0].empty()) {
                 for (int k = 0; k < kPatterns; ++k) {
@@ -7958,6 +8255,10 @@ void Render(int w, int h)
             g_gl.Uniform3f(p["u_flashColour"], 0.78f, 0.84f, 1.0f);
         }
         Draw(g_res.hdr);
+        if (g_res.realDirt) {  // (the experimental dirt's array off its unit again: the game's state as it was)
+            g_gl.ActiveTexture(kTexture0 + 8);
+            g_gl.BindTexture(kTexture2DArray, 0);
+        }
     }
     g_roostOthersNow = 0;
     if (depthOk)
@@ -8038,7 +8339,9 @@ void Render(int w, int h)
             Bind(p, "u_depth", 0, g_res.depth);
             Bind(p, "u_prev", 1, g_res.focus[g_res.focusIndex].tex);
             g_gl.Uniform1f(p["u_rate"], g_res.focusValid ? static_cast<float>(1.0 - std::exp(-dt / 0.3)) : 1.0f);
-            g_gl.Uniform1f(p["u_manual"], static_cast<float>(cfg.dofFocus));
+            // (The slider is in metres; the depth is in the game's units - feet: 2 m was taken as 2 ft, the focus
+            // 60 cm from the camera, and everything past it blurred.)
+            g_gl.Uniform1f(p["u_manual"], static_cast<float>(cfg.dofFocus * UnitsPerMetre()));
             Draw(next);
             g_res.focusIndex = 1 - g_res.focusIndex;
             g_res.focusValid = true;
@@ -8064,6 +8367,7 @@ void Render(int w, int h)
             Bind(p, "u_focus", 3, focus);
             g_gl.Uniform1f(p["u_strength"], static_cast<float>(cfg.depthOfField));
             g_gl.Uniform1f(p["u_maxBlur"], maxBlur);
+            g_gl.Uniform2f(p["u_blurSize"], static_cast<float>(g_res.dof.w), static_cast<float>(g_res.dof.h));
             Draw(out);
             current = &out;
         }
@@ -9268,6 +9572,14 @@ bool GetWetLook(WetLook& out)
     return true;
 }
 
+bool ViewUpEye(float up[3])
+{
+    if (!GetConfig().shaders || g_res.failed)
+        return false;
+    std::copy(g_wetLook.up, g_wetLook.up + 3, up);
+    return true;
+}
+
 bool FrameRawView(double raw[16])
 {
     if (!g_frame.haveView)
@@ -10115,6 +10427,22 @@ bool BikeFrontOnBike(double front[3], double eye[3])
     front[0] = p.x; front[1] = p.y; front[2] = p.z;
     eye[0] = b.eye.x; eye[1] = b.eye.y; eye[2] = b.eye.z;
     return learnt;
+}
+
+double g_gameCotY = 0.0, g_gameCotX = 0.0;
+void NoteGameFieldOfView(double cotHalfY, double cotHalfX)
+{
+    g_gameCotY = cotHalfY;
+    g_gameCotX = cotHalfX;
+}
+
+bool GameFieldOfView(double& cotHalfY, double& cotHalfX)
+{
+    if (g_gameCotY <= 1e-6 || g_gameCotX <= 1e-6)
+        return CameraFieldOfView(cotHalfY, cotHalfX);
+    cotHalfY = g_gameCotY;
+    cotHalfX = g_gameCotX;
+    return true;
 }
 
 bool CameraFieldOfView(double& cotHalfY, double& cotHalfX)

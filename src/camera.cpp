@@ -305,6 +305,8 @@ struct State {
     double keepAir      = 0;      // ...0..1 in the air (eased quicker than airborne: soon after the lip)
     double keepTiltGoal = 0, keepTurnGoal = 0;          // ...last frame's targets (rad)
     double keepTiltGoalRate = 0, keepTurnGoalRate = 0;  // ...how fast they grow (rad/s, eased)
+    double keepZoom     = 1;      // ...widening the view instead: its zoom (1: the game's; eased) and how fast it changes
+    double keepZoomRate = 0;
     // Lean limiter: where the game camera sits along the bike and how it's pitched on it, usually
     // (averaged over a few seconds on the ground): leaning moves it from there.
     bool   leanHave     = false;
@@ -1105,12 +1107,18 @@ bool Orient(Model& m, const double view[16], double dt, bool commit, Frame& f)
         const double slider = Clamp(cfg.keepFrontInView, 0.0, 1.0);
         const double k = Clamp(2.0 * slider, 0.0, 1.0), more = Clamp(2.0 * slider - 1.0, 0.0, 1.0);
         double cotY = 0, cotX = 0;
+        // (The game's own field of view: not as widened below, or widening would chase itself.)
         const bool on = k > 0.0 && haveBike && pose.tracked && std::fabs(s.headTurn) < 0.35 &&
-                        postfx::CameraFieldOfView(cotY, cotX);
+                        postfx::GameFieldOfView(cotY, cotX);
+        const bool widen = cfg.keepViewMethod == 1;
         const Quat before = rot;
         // (Of the way from the middle to the edges; keepAir is last frame's, as the sky's preview has it.)
         const double kEdge = 0.8 - more * (0.1 + 0.25 * Clamp(s.keepAir, 0.0, 1.0));
         constexpr double kMaxTilt = 70.0 * kDegToRad, kMaxTurn = 90.0 * kDegToRad;
+        // (Widening: at most 1/0.7 = ~1.4x the game's view across - further is a fisheye, and a hard landing nose down
+        // would want 3x and more: what the widest view can't keep, the head's tilt / turn keeps, as turning the head
+        // does - only for the rest, and only then.)
+        constexpr double kMinZoom = 0.7;
         Vec3 d;  // the eyes to the tip (world)
         double fadeTo = 0.0;
         bool use = false;
@@ -1169,22 +1177,42 @@ bool Orient(Model& m, const double view[16], double dt, bool commit, Frame& f)
                 q = AxisAngle(Rotate(q, { 1, 0, 0 }), -pitch) * q;
             return q;
         };
-        double tiltTarget = 0.0, turnTarget = 0.0, below = 0, aside = 0;
+        double tiltTarget = 0.0, turnTarget = 0.0, below = 0, aside = 0, zoomTarget = 1.0;
         if (use && Where(before, below, aside)) {
             tel.keepBelowDeg = below * kRadToDeg;
             tel.keepEdgeDeg = std::atan(kEdge / cotY) * kRadToDeg;
             const double w = k * s.keepFade;
-            tiltTarget = Clamp(Past(below, std::atan(kEdge / cotY)) * w, -kMaxTilt, kMaxTilt);
-            turnTarget = Clamp(Past(aside, std::atan(kEdge / cotX)) * w, -kMaxTurn, kMaxTurn);
+            if (widen) {
+                // Widening the view: zoomed out just so far that the tip sits at the kept edge - how far out it is on
+                // the screen (1: its edge) over the edge, the start rounded off - the view's aim left alone.
+                const double reach = std::fmax(std::fabs(std::tan(below)) * cotY, std::fabs(std::tan(aside)) * cotX);
+                constexpr double kSoft = 0.15;
+                const double e = reach / kEdge - 1.0;
+                const double past = e <= 0.0 ? 0.0 : e < kSoft ? e * e / (2.0 * kSoft) : e - 0.5 * kSoft;
+                zoomTarget = std::fmax(kMinZoom, 1.0 / (1.0 + past * w));
+            }
+            // (Turning the head: to the kept edge; widening, the edge of the view as it is widened now - nothing
+            // while the zoom keeps the tip, the rest when it can't (at its widest, or catching up). Last frame's
+            // zoom: the sky's preview has the same.)
+            const double zoomed = widen ? Clamp(s.keepZoom, kMinZoom, 1.0) : 1.0;
+            tiltTarget = Clamp(Past(below, std::atan(kEdge / (cotY * zoomed))) * w, -kMaxTilt, kMaxTilt);
+            turnTarget = Clamp(Past(aside, std::atan(kEdge / (cotX * zoomed))) * w, -kMaxTurn, kMaxTurn);
         }
         const double tiltGoal = tiltTarget, turnGoal = turnTarget;
         double pitch = s.keepPitch, yaw = s.keepYaw, pitchRate = s.keepPitchRate, yawRate = s.keepYawRate;
+        double zoom = s.keepZoom, zoomRate = s.keepZoomRate;
         double tiltGoalRate = 0, turnGoalRate = 0;
         if (snap || dt <= 0) {
             pitch = tiltTarget;
             yaw = turnTarget;
             pitchRate = yawRate = 0;
+            zoom = zoomTarget;
+            zoomRate = 0;
         } else {
+            // (The zoom on a spring of its own: out at 14/s - a landing nose down takes the front out in ~0.2 s - and
+            // back in slowly, 2.5/s, so it eases back over a second or so: never a step, never breathing in and out.)
+            CriticalSpring(zoom, zoomRate, zoomTarget, zoomTarget < zoom ? 14.0 : 2.5, dt);
+            zoom = Clamp(zoom, kMinZoom, 1.0);
             // (While a target grows - the tip heading out - aimed a little ahead of it by how fast it grows
             // (eased), so the spring starts sooner; nothing added as it comes back in.)
             const double a = LowPassAlpha(25.0, dt);
@@ -1199,7 +1227,7 @@ bool Orient(Model& m, const double view[16], double dt, bool commit, Frame& f)
             // drift well inside, up to 30/s at the edge and past it.)
             double omega = 4.0, bb, aa;
             if (use && Where(Turned(pitch, yaw), bb, aa)) {
-                const double reach = std::fmax(std::fabs(std::tan(bb)) * cotY, std::fabs(std::tan(aa)) * cotX);
+                const double reach = std::fmax(std::fabs(std::tan(bb)) * cotY, std::fabs(std::tan(aa)) * cotX) * (widen ? Clamp(s.keepZoom, kMinZoom, 1.0) : 1.0);
                 omega += 26.0 * SmoothStep(kEdge - 0.2, kEdge + 0.2, reach);
             }
             // (Coming back - turned further than the tip now needs, after a landing or a whip - at least 12/s by
@@ -1221,12 +1249,15 @@ bool Orient(Model& m, const double view[16], double dt, bool commit, Frame& f)
             s.keepTurnGoal = turnGoal;
             s.keepTiltGoalRate = tiltGoalRate;
             s.keepTurnGoalRate = turnGoalRate;
+            s.keepZoom = zoom;
+            s.keepZoomRate = zoomRate;
             const double airTo = s.inAir ? 1.0 : 0.0;
             s.keepAir = snap || dt <= 0 ? airTo : s.keepAir + (airTo - s.keepAir) * LowPassAlpha(airTo > s.keepAir ? 6.0 : 3.0, dt);
             s.keepFade = snap || dt <= 0 ? fadeTo : s.keepFade + (fadeTo - s.keepFade) * LowPassAlpha(fadeTo < s.keepFade ? 8.0 : 4.0, dt);
         }
         tel.keepTiltDeg = pitch * kRadToDeg;
         tel.keepTurnDeg = yaw * kRadToDeg;
+        tel.keepZoom = zoom;
         if (pitch != 0.0 || yaw != 0.0)
             rot = Turned(pitch, yaw);
     }
@@ -1640,6 +1671,15 @@ bool LookOnlyUpdate(const double view[16], double correction[16])
 }
 
 double LookTurn() { return g_lookTurn; }
+
+double ViewZoom()
+{
+    // (As of the last Update(): only while the mod's camera runs - not with it off, in a menu or paused.)
+    const State& s = g_model.state;
+    if (!s.valid || !g_frame.valid || NowSeconds() - g_lastCommitWallTime > 0.25)
+        return 1.0;
+    return Clamp(s.keepZoom, 0.5, 1.0);
+}
 
 void OrbitLook(const double view[16], const double rider[3], double correction[16])
 {

@@ -38,6 +38,8 @@ bool CameraFieldOfView(double& cotHalfY, double& cotHalfX)
     cotHalfX = cotHalfY / 1.7778;
     return true;
 }
+bool GameFieldOfView(double& cotHalfY, double& cotHalfX) { return CameraFieldOfView(cotHalfY, cotHalfX); }
+void NoteGameFieldOfView(double, double) {}
 bool BikeFrontOnBike(double front[3], double eye[3])
 {
     for (int i = 0; i < 3; ++i)
@@ -115,6 +117,7 @@ const camera::Telemetry& Draw(V bike, double bikeYaw, V eye, double camPitch)
 }
 
 double Clamp01(double x) { return x < 0 ? 0 : x > 1 ? 1 : x; }
+int g_method = 0;  // Config::keepViewMethod for the rides: 0 turning the head, 1 widening the view
 double g_skyOff = 0;  // the sky's previewed rotation against the world's, this frame (largest element)
 
 // The bike's rotation (model -> world): yaw (0 = facing +x), then rolled about its forward axis.
@@ -185,8 +188,10 @@ const camera::Telemetry& DrawWhip(V bike, double bikeYaw, double bikeRoll, V eye
         e[rr] = fin[0 * 4 + rr] * tip.x + fin[1 * 4 + rr] * tip.y + fin[2 * 4 + rr] * tip.z + fin[12 + rr];
     const double cotY = 1.0 / std::tan(kHalfFovY * kDeg), cotX = cotY / 1.7778;
     ahead = e[2] < 0;
-    ndcX = e[0] * cotX / -e[2];
-    ndcY = e[1] * cotY / -e[2];
+    // (Widening the view: the projection as the game's times the zoom - proc_hooks' WidenProjection.)
+    const double zoom = camera::ViewZoom();
+    ndcX = e[0] * cotX * zoom / -e[2];
+    ndcY = e[1] * cotY * zoom / -e[2];
     return camera::LastTelemetry();
 }
 
@@ -204,6 +209,10 @@ struct Whip {
     double firstT = 0;
     double backAt5 = -1;     // from the swing coming back (3.6 s): how long until the tilt is under 5 deg (s; -1 never)
     double highest = -1;     // from then on: the tip's highest on screen (y, -1..1; above the middle = over-tilted)
+    double minZoom = 1;      // widening: the most it zoomed out (1: never)
+    double zoomJerk = 0;     // ...its rate's largest change in a frame (1/s per frame)
+    double endZoom = 1;      // ...at the end of the ride (the swing back 1 s before)
+    double lastZoom = 1, lastZoomRate = 0;
     bool tracked = true;
 };
 
@@ -216,6 +225,7 @@ Whip RideWhip(double keep, double camPitchDeg = -6.0, double whipYawDeg = 70.0, 
     cfg.pitchLock = 0.0;
     cfg.leanLimiter = 0.0;
     cfg.keepFrontInView = keep;
+    cfg.keepViewMethod = g_method;
     camera::Reset();
     bike::Reset();
     Whip w;
@@ -272,6 +282,16 @@ Whip RideWhip(double keep, double camPitchDeg = -6.0, double whipYawDeg = 70.0, 
                 w.lastTiltRate = tiltRate;
                 w.lastTurnRate = turnRate;
             }
+            const double zoom = camera::ViewZoom();
+            w.minZoom = std::fmin(w.minZoom, zoom);
+            w.endZoom = zoom;
+            if (step > 0) {
+                const double zoomRate = (zoom - w.lastZoom) / step;
+                if (w.frames > 1)
+                    w.zoomJerk = std::fmax(w.zoomJerk, std::fabs(zoomRate - w.lastZoomRate));
+                w.lastZoomRate = zoomRate;
+            }
+            w.lastZoom = zoom;
             w.lastTilt = tel.keepTiltDeg;
             w.lastTurn = tel.keepTurnDeg;
             w.lastT = t;
@@ -310,6 +330,7 @@ Result Ride(double keep, double camPitchDeg)
     cfg.pitchLock = 0.0;
     cfg.leanLimiter = 0.0;
     cfg.keepFrontInView = keep;
+    cfg.keepViewMethod = g_method;
     camera::Reset();
     bike::Reset();
     Result result;
@@ -442,6 +463,40 @@ int main()
     const Whip cr = RideWhip(1.0, -6.0, 70.0, -25.0, false, 4.6);  // (x 1.12 units = 1.57 m)
     printf("  keep bike in view 100%%: with the swing held, tilted %+.1f deg, turned %+.1f deg (on the bike: %+.1f deg)\n", cr.endTilt, cr.endTurn, w1.endTilt);
     Check(std::fabs(cr.endTilt) < 1.0 && std::fabs(cr.endTurn) < 1.0, "thrown off: it lets the bike go");
+
+    // ---- Widening the view (Config::keepViewMethod 1): the view zooms out (to 1/0.7 of the game's at most) before
+    // the head turns at all; only what the widest view can't keep is left to the tilt / turn.
+    g_method = 1;
+    printf("\nWidening the view, a landing: the bike pitched 30 deg nose down in 0.35 s under the view (the tip 41 deg below the middle before it)\n");
+    g_noseDown = -30.0;
+    const Whip wn1 = RideWhip(0.5, -6.0, 0.0, 0.0), wn2 = RideWhip(1.0, -6.0, 0.0, 0.0);
+    g_noseDown = 0.0;
+    printf("  50%%: the tip at most %.2f of the way to the edge, zoomed to %.2f, tilted %+.1f deg (turning the head alone: %+.1f), off screen %.0f ms (%.0f with it off); its zoom's rate changed by at most %.2f/s in a frame\n",
+           wn1.worst, wn1.minZoom, wn1.tilt, n1.tilt, wn1.offTime * 1000, n0.offTime * 1000, wn1.zoomJerk);
+    printf("  100%%: the tip at most %.2f of the way to the edge, zoomed to %.2f, tilted %+.1f deg (%+.1f), off screen %.0f ms\n",
+           wn2.worst, wn2.minZoom, wn2.tilt, n2.tilt, wn2.offTime * 1000);
+    Check(std::fabs(wn1.minZoom - 0.7) < 0.01, "widening: zoomed out as far as it goes (1.4x) before turning");
+    Check(wn1.tilt < n1.tilt - 8.0 && wn2.tilt < n2.tilt - 8.0, "widening: the head tilts far less than turning it alone");
+    Check(wn1.offTime < 0.25 * n0.offTime && wn2.worst <= wn1.worst + 0.02, "widening: the front stays in the picture (100% no less than 50%)");
+
+    printf("\nWidening the view, a smaller landing: the view 25 deg down (the front in view), nosed 30 deg down, back level from 3.6 s\n");
+    g_noseDown = -30.0;
+    const Whip wb = RideWhip(0.5, -25.0, 0.0, 0.0);
+    g_noseDown = 0.0;
+    printf("  50%%: zoomed to %.2f, tilted %+.1f deg (turning the head alone: %+.1f), the tip at most %.2f of the way to the edge; back to %.2f at the end (1 s after)\n",
+           wb.minZoom, wb.tilt, b1.tilt, wb.worst, wb.endZoom);
+    Check(wb.minZoom < 0.75 && wb.worst < 1.1, "widening: zoomed out, the front kept in the picture (a moment's dip at most)");
+    Check(wb.tilt < b1.tilt - 5.0, "widening: tilts less than turning the head alone (what 1.4x wider can't keep, at this test's narrow 35 deg view)");
+    Check(wb.endZoom > 0.9, "widening: eases back in once the front is back in view");
+
+    printf("\nWidening the view, the leaned whip under a held view (70 deg across, laid over 25 deg in 0.35 s)\n");
+    const Whip ww = RideWhip(1.0), wst = RideWhip(1.0, -6.0, 70.0, -25.0, true);
+    printf("  100%%: the tip at most %.2f of the way to the edge (%.2f with it off), zoomed to %.2f, tilted %+.1f (%+.1f), its zoom's rate changed by at most %.2f/s in a frame (stepped: %.2f, at most %.2f of the way)\n",
+           ww.worst, w0.worst, ww.minZoom, ww.tilt, w1.tilt, ww.zoomJerk, wst.zoomJerk, wst.worst);
+    Check(ww.worst <= 1.0 && wst.worst <= 1.0, "widening, the whip: the tip stays on screen on every frame");
+    Check(ww.sky < 1e-6, "widening: the sky turns exactly with the world");
+    Check(ww.jerk < 60.0 && wst.zoomJerk < 2.0 * ww.zoomJerk + 0.5, "widening: smooth, and as smooth in physics steps");
+    g_method = 0;
 
     printf("\n%s\n", g_failures ? "FAILED" : "all passed");
     return g_failures ? 1 : 0;

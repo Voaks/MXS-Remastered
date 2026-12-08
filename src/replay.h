@@ -58,6 +58,16 @@ void SetWatching(bool watching);
 // Once a frame too: the game's camera follows a rider other than you (postfx::FollowingOtherRider). The 3rd
 // person lock takes only those - spectating in a race as well - never your own riding.
 void SetFollowingOther(bool other);
+// Whether watching, as last set (a replay the game plays that its chat can't tell included - NoteGameReset).
+bool Watching();
+// The game's 3rd person replay camera up: the middle of the bones of the rider it follows (as ObserveBones
+// has them: u_bone_t's space), where it should be this frame. False with none followed.
+bool FollowedRider(double world[3]);
+// The game reset (its log's "Resetting": a rejoin, a new race, a replay starting), and whether its live
+// recording grows (once a frame): with its replay camera up soon after a reset and the recording still, the
+// game is playing a replay - watched, the replay cameras on it - until the next reset or the recording grows.
+void NoteGameReset();
+void SetRecordingGrows(bool grows);
 
 // Whether the riders' skeletons and heads are wanted (ObserveSkeleton, ObserveModelview): in a replay
 // of the game's 3rd person camera, or watching with the replay cameras on.
@@ -66,6 +76,9 @@ bool Collecting();
 // A GoPro mount filming the rider watched in the game's first person view: the game leaves that rider's
 // torso and helmet out there (it draws only the arms and legs), so they're drawn for it (proc_hooks).
 bool FilmingWatchedRider();
+// ... from a helmet mount on the game's own first person camera (it sits in the rider's head): the helmet drawn
+// for it is held on that camera too, or it slid about under the lens (it was placed from the torso).
+bool FilmingFromGameEye();
 // The camera is on another rider as the replay cameras know it: the game's first person view of a rider being
 // watched (the GoPro mounts on), or the game's spectator camera while watching or following someone else. Not
 // only "the nearest rider in front of the camera isn't you" (riding close behind someone in 3rd person, that's
