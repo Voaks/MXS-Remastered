@@ -2289,11 +2289,11 @@ const RowDef kRows[] = {
               "fender kept just inside the edge. Higher: kept further into the picture - at 100% in the air the "
               "fender sits half way down the screen, the whole front end in view. Lower: it may drop further out. "
               "Lets go in a crash, and while you look left, right or back."),
-    Choice2(kTabFirstPerson, nullptr,          "Keep it in view by",   &Config::keepViewMethod,   "TURNING HEAD", "WIDENING VIEW").Child()
-        .Help("How Keep bike in view keeps the front end on screen. Widening view: the view zooms out smoothly (a "
-              "wider field of view, up to 1.4x) just as far as the front needs, and eases back in after - the head "
-              "only tilts for what even the widest view can't keep (a hard landing nose down). Turning head: the "
-              "head tilts down and turns toward it."),
+    Choice2(kTabFirstPerson, nullptr,          "Keep it in view by",   &Config::keepViewMethod,   "TURNING HEAD", "MOVING CAMERA").Child()
+        .Help("How Keep bike in view keeps the front end on screen. Moving camera: your eyes move smoothly back "
+              "(up to 60 cm) just as far as the front needs, and forward again after - the field of view stays the "
+              "game's, and the head only tilts for what that can't keep (a hard landing nose down). Turning head: "
+              "the head tilts down and turns toward it."),
     Slider(kTabFirstPerson, "HEAD POSITION",   "Head forward / back",  &Config::headForward,      -3.0,  3.0,  0.01, 1.0,   2, " m")
         .Help("Moves your eyes forward (+) or back (-) along the bike."),
     Slider(kTabFirstPerson, nullptr,           "Head height",          &Config::headHeight,       -3.0,  3.0,  0.01, 1.0,   2, " m")

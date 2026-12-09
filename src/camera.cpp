@@ -305,8 +305,17 @@ struct State {
     double keepAir      = 0;      // ...0..1 in the air (eased quicker than airborne: soon after the lip)
     double keepTiltGoal = 0, keepTurnGoal = 0;          // ...last frame's targets (rad)
     double keepTiltGoalRate = 0, keepTurnGoalRate = 0;  // ...how fast they grow (rad/s, eased)
-    double keepZoom     = 1;      // ...widening the view instead: its zoom (1: the game's; eased) and how fast it changes
+    double keepZoom     = 1;      // ...moving the eye back instead: how near the middle that brings the tip (1: not moved; eased)
     double keepZoomRate = 0;
+    double keepReach    = 0;      // ...the tip's reach on screen at the game's view (eased), how fast it grows (eased)
+    double keepReachRate = 0;
+    double keepZoomHold = 1;      // ...the widest zoom asked for lately, held through a landing's bounces
+    double keepHoldTime = 0;      // ...how long since it was asked for (s)
+    double keepReachUsual = -1;   // ...where the tip usually sits on the ground (its reach, ~3 s average; -1 none yet)
+    double keepDepth    = 0;      // ...how far ahead of the eye the tip last was, along the view (units)
+    double flip         = 0;      // 0..1 the view simply on the bike (a flip; see Orient), eased out
+    double flipRise     = 0;      // ...how fast the bike's nose heads for straight up or down (deg/s, eased)
+    double flipSteep    = -1;     // ...how steep it was last frame (deg; -1 none yet)
     // Lean limiter: where the game camera sits along the bike and how it's pitched on it, usually
     // (averaged over a few seconds on the ground): leaning moves it from there.
     bool   leanHave     = false;
@@ -340,6 +349,7 @@ struct Frame {
     Vec3   offsetFwd, offsetUp;         // head offset axes and amounts
     double forwardOffset = 0, heightOffset = 0;
     Vec3   leanShift;                   // lean limiter: added to the eye (world)
+    Vec3   keepShift;                   // keep bike in view: the eye moved back along the view (world)
     Telemetry telemetry;
 };
 
@@ -745,6 +755,45 @@ bool Orient(Model& m, const double view[16], double dt, bool commit, Frame& f)
     } else {
         m.customWeight = 0;
     }
+    // Flips: past ~75 deg nose up or down, or upside down, heading / pitch / roll stop describing the bike - at
+    // vertical the heading turns 180 deg and the roll 180 deg in one frame while the bike itself barely turns, and
+    // every lock, spring and whip below works on those angles (a front flip swung the view ~120 deg sideways,
+    // facing the wrong way). There the view is simply where your head looks: on the bike, at the camera's angle
+    // (or the game's own camera), no lock. In from 60 deg, all of it from 75 deg; the angle springs restart from
+    // the bike as it is while it's all of it, so nothing jumps as it comes back level.
+    // In the air it goes by where the nose will be 0.2 s on at the speed it heads for vertical, past what a jump's
+    // nose ever does (a flip turns ~400 deg/s: by 75 deg the locked view and the bike's were ~20 deg apart, crossed
+    // in 40 ms), so it starts while the two are still close. Only the nose climbing or dropping toward vertical
+    // counts, never its swing sideways, and upside down means upside down - over 110 deg: a whip lays the bike
+    // flat on its side, its top pointing sideways (rolled 88 deg, nose 40 up, the flip view came all the way in and
+    // rolled the view 36 deg in a plain whip). Once a flip has started it holds on wider (the nose past 25 deg, the
+    // bike over on its back) so it doesn't drop out between vertical and upside down. It comes on within 1/8 s and lets
+    // go over ~0.4 s: on the bike nothing turns over, so the view can stay there as long as it likes.
+    double flip = 0;
+    {
+        const Vec3 nose = haveBike ? bikeFwd : rawFwd, top = haveBike ? bikeUp : up;
+        const double steep = std::asin(Clamp(std::fabs(Dot(nose, worldUp)), 0.0, 1.0)) * kRadToDeg;
+        const double topUp = Dot(top, worldUp);
+        const double rawSteep = std::asin(Clamp(std::fabs(Dot(rawFwd, worldUp)), 0.0, 1.0)) * kRadToDeg;
+        const double rise = !snap && dt > 1e-6 && s.flipSteep >= 0.0 ? (steep - s.flipSteep) / dt : 0.0;  // deg/s, + steeper
+        s.flipSteep = steep;
+        s.flipRise = snap ? 0.0 : s.flipRise + (rise - s.flipRise) * LowPassAlpha(15.0, dt);
+        const bool falling = s.fallTime > 0 || s.inAir;
+        const double ahead = steep + (falling ? Clamp(s.flipRise - 150.0, 0.0, 600.0) * 0.6 : 0.0);
+        double want = std::fmax(SmoothStep(50.0, 80.0, ahead), 1.0 - SmoothStep(-0.6, -0.35, topUp));
+        if (s.flip > 0.5)  // (in a flip: held on until the bike is back the right way up and the nose down from vertical)
+            want = std::fmax(want, std::fmax(SmoothStep(25.0, 50.0, steep), 1.0 - SmoothStep(-0.1, 0.2, topUp)));
+        // (In over 1/8 s at the fastest: the locks had the view up to ~40 deg off the head by then, crossed in three
+        // frames it swung round at ~1900 deg/s) - but all of it by 80 deg, before the angles turn over at vertical
+        // (what was left of the locked view turned over with them: a 1200 deg/s jolt), the bike or the game camera,
+        // whichever gets there first (looking 10 deg down, the camera does in a front flip).
+        s.flip = snap ? want : want >= s.flip ? std::fmax(std::fmin(want, s.flip + 8.0 * dt), std::fmin(want, SmoothStep(65.0, 80.0, std::fmax(steep, rawSteep))))
+                                              : s.flip + (want - s.flip) * LowPassAlpha(6.0, dt);
+        flip = s.flip;
+    }
+    const bool flipped = flip > 0.999;
+    tel.flip = flip;
+
     // The game camera on flat ground: level as the bike is, when the tracker has it (the camera
     // looks down at the game's angle), else within kRestMaxPitchDeg of its rest so far.
     if (onGround && cameraAtt.level > 0.5) {
@@ -783,6 +832,7 @@ bool Orient(Model& m, const double view[16], double dt, bool commit, Frame& f)
     // jolts can't come back through). Up and down is left to the neck. At 0: nothing at all.
     double leanPitchCut = 0;  // rad off the game camera's pitch
     f.leanShift = Vec3{};
+    f.keepShift = Vec3{};
     if (cfg.leanLimiter > 0 && pose.tracked && haveBike) {
         double inv[16];
         const double* c = m.lastPose.cameraSpace;
@@ -827,7 +877,7 @@ bool Orient(Model& m, const double view[16], double dt, bool commit, Frame& f)
     const double steadyOmega = cfg.steadiness > 0
         ? kSteadyFastest * std::pow(kSteadySlowest / kSteadyFastest, cfg.steadiness) : 0.0;
     const auto Steady = [&](double& x, double& v, double target, bool seed) {
-        if (seed || snap || steadyOmega <= 0) {
+        if (seed || snap || flipped || steadyOmega <= 0) {
             x = target;
             v = 0;
         } else if (dt > 1e-6) {
@@ -974,7 +1024,8 @@ bool Orient(Model& m, const double view[16], double dt, bool commit, Frame& f)
         // too long for a whip thrown at the lip), only while the bike's path runs straight, as far
         // as the jump is big enough for it, and lets go over ~0.3 s after landing.
         const double maxTurn = (s.turnFromBike ? kWhipTurnRateDeg : kAirTurnRateDeg) * kDegToRad;
-        const bool engage = falling && s.deepFall && s.turnRate < maxTurn;
+        // (Not through a flip: held, it would be taken over from a view upside down, the heading reversed.)
+        const bool engage = falling && s.deepFall && s.turnRate < maxTurn && flip < 1e-3;
         const double launchAirtime = 2.0 * std::fmax(s.launchRise, 0.0) / (std::fabs(m.airG) * kGravity);
         const double jumpSize = std::fmax(SmoothStep(kWhipAirtimeMin, kWhipAirtimeFull, launchAirtime),
                                           SmoothStep(kWhipFallTimeMin, kWhipFallTimeFull, s.fallTime));
@@ -1022,6 +1073,25 @@ bool Orient(Model& m, const double view[16], double dt, bool commit, Frame& f)
     tel.whip = whipWeight;
     if (whipWeight > 1e-3)
         target = Slerp(target, Build(Turn(s.travel, s.whipYaw, worldUp), s.whipPitch, s.whipRoll, worldUp), whipWeight);
+    if (flip > 1e-3) {
+        // Through a flip (see above): the game camera as it is, or on the bike at the custom camera's angle down
+        // from the bike's resting pitch (so on flat ground it is the custom view exactly), the look keys turning it.
+        Quat follow = rawRot;
+        if (haveBike && m.customWeight > 1e-3) {
+            const double down = (cfg.cameraAngleDeg + m.bikePitchRest.Degrees()) * kDegToRad;
+            Vec3 fwd = bikeFwd * std::cos(down) - bikeUp * std::sin(down);
+            const Vec3 vup = bikeUp * std::cos(down) + bikeFwd * std::sin(down);
+            Vec3 rgt = Cross(bikeFwd, bikeUp);
+            const double look = lookYaw * SmoothStep(50.0, 75.0, absYawDeg);
+            if (look != 0) {
+                const Vec3 turned = fwd * std::cos(look) + rgt * std::sin(look);
+                rgt = rgt * std::cos(look) - fwd * std::sin(look);
+                fwd = turned;
+            }
+            follow = Slerp(follow, QuatFromBasis(rgt, vup, -fwd), m.customWeight);
+        }
+        target = Slerp(target, follow, flip);
+    }
     m.lastHeading = cameraAtt.heading;
 
     // Head position: along the bike (custom) or the game camera's own axes.
@@ -1046,6 +1116,14 @@ bool Orient(Model& m, const double view[16], double dt, bool commit, Frame& f)
             const Quat bikeFrame = Build(bikeAtt.heading, bikeRest + bikeExcess, bikeSteady.roll, worldUp);
             offsetBikeFwd = Rotate(bikeFrame, { 0, 0, -1 });
             offsetBikeUp  = Rotate(bikeFrame, { 0, 1, 0 });
+        }
+    }
+    if (flip > 0) {  // (the steadied axes are rebuilt from those angles: the real ones through a flip)
+        f.offsetFwd = Normalize(f.offsetFwd + (rawFwd - f.offsetFwd) * flip);
+        f.offsetUp  = Normalize(f.offsetUp + (up - f.offsetUp) * flip);
+        if (haveBike) {
+            offsetBikeFwd = Normalize(offsetBikeFwd + (bikeFwd - offsetBikeFwd) * flip);
+            offsetBikeUp  = Normalize(offsetBikeUp + (bikeUp - offsetBikeUp) * flip);
         }
     }
     if (haveBike) {
@@ -1115,10 +1193,11 @@ bool Orient(Model& m, const double view[16], double dt, bool commit, Frame& f)
         // (Of the way from the middle to the edges; keepAir is last frame's, as the sky's preview has it.)
         const double kEdge = 0.8 - more * (0.1 + 0.25 * Clamp(s.keepAir, 0.0, 1.0));
         constexpr double kMaxTilt = 70.0 * kDegToRad, kMaxTurn = 90.0 * kDegToRad;
-        // (Widening: at most 1/0.7 = ~1.4x the game's view across - further is a fisheye, and a hard landing nose down
-        // would want 3x and more: what the widest view can't keep, the head's tilt / turn keeps, as turning the head
-        // does - only for the rest, and only then.)
-        constexpr double kMinZoom = 0.7;
+        // (Moving the eye back - straight back along the view, so the middle of the picture stays where it is - by
+        // depth x (1/zoom - 1) brings the tip zoom of the way nearer the middle, as widening the view by 1/zoom would.
+        // At most to 0.7 of the way (the eye ~40% of the tip's distance further back) and kMaxPull: further, the eye
+        // leaves your head; what that can't keep, the head's tilt / turn keeps - only for the rest, and only then.)
+        constexpr double kMinZoom = 0.7, kMaxPull = 0.6;  // m
         Vec3 d;  // the eyes to the tip (world)
         double fadeTo = 0.0;
         bool use = false;
@@ -1150,7 +1229,7 @@ bool Orient(Model& m, const double view[16], double dt, bool commit, Frame& f)
                 const Vec3 bfw{ pose.worldForward[0], pose.worldForward[1], pose.worldForward[2] };
                 const double sideways = std::fabs(Dot(Cross(bfw, bu), worldUp));
                 fadeTo = (1.0 - SmoothStep(0.45, 0.8, off)) * (1.0 - SmoothStep(0.94, 0.985, sideways)) *
-                         SmoothStep(-0.35, -0.1, Dot(bu, worldUp));
+                         SmoothStep(-0.35, -0.1, Dot(bu, worldUp)) * (1.0 - flip);  // (a flip: the view is on the bike)
             }
         }
         // Where the tip is in a view: below the middle and to the right of it (rad; false behind the eye).
@@ -1177,41 +1256,79 @@ bool Orient(Model& m, const double view[16], double dt, bool commit, Frame& f)
                 q = AxisAngle(Rotate(q, { 1, 0, 0 }), -pitch) * q;
             return q;
         };
-        double tiltTarget = 0.0, turnTarget = 0.0, below = 0, aside = 0, zoomTarget = 1.0;
+        double tiltTarget = 0.0, turnTarget = 0.0, below = 0, aside = 0, zoomTarget = 1.0, reach = -1.0;
+        // (Widening: the tip's reach eased at 10/s, and how fast it grows eased at 6/s, from last frame's.)
+        double reachSeen = 0.0, reachRateSeen = 0.0;
+        if (widen && dt > 0 && !snap && s.keepReach > 0.0) {
+            reachSeen = s.keepReach;
+            reachRateSeen = s.keepReachRate;
+        }
         if (use && Where(before, below, aside)) {
             tel.keepBelowDeg = below * kRadToDeg;
             tel.keepEdgeDeg = std::atan(kEdge / cotY) * kRadToDeg;
             const double w = k * s.keepFade;
             if (widen) {
-                // Widening the view: zoomed out just so far that the tip sits at the kept edge - how far out it is on
-                // the screen (1: its edge) over the edge, the start rounded off - the view's aim left alone.
-                const double reach = std::fmax(std::fabs(std::tan(below)) * cotY, std::fabs(std::tan(aside)) * cotX);
-                constexpr double kSoft = 0.15;
-                const double e = reach / kEdge - 1.0;
-                const double past = e <= 0.0 ? 0.0 : e < kSoft ? e * e / (2.0 * kSoft) : e - 0.5 * kSoft;
-                zoomTarget = std::fmax(kMinZoom, 1.0 / (1.0 + past * w));
+                // Widening the view, like a lens zooming out: how far out the tip is on the screen at the game's view
+                // (1: its edge), eased (the suspension's and the head's shake left out) and looked at a little ahead
+                // by how fast it heads out - so the view starts widening as a landing nose down begins, not once
+                // the front is at the edge. From 60% of the way to the kept edge on, it is drawn in on a soft curve
+                // that only nears the edge (no knee, no point where it starts all at once).
+                reach = std::fmax(std::fabs(std::tan(below)) * cotY, std::fabs(std::tan(aside)) * cotX);
+                const double seen = reachSeen && dt > 0 ? reachSeen : reach;
+                const double ahead = seen + std::fmax(0.0, reachRateSeen) * 0.2;
+                // (Not before the tip is clearly further out than it usually sits on the ground: riding over
+                // bumps leaves the view alone, never a field of view breathing with the suspension.)
+                const double usual = s.keepReachUsual >= 0.0 ? s.keepReachUsual : seen;
+                const double knee = Clamp(usual + 0.08, 0.6 * kEdge, 0.9 * kEdge);
+                if (ahead > knee) {
+                    const double drawnIn = knee + (kEdge - knee) * std::tanh((ahead - knee) / (kEdge - knee));
+                    zoomTarget = std::fmax(kMinZoom, 1.0 / (1.0 + (ahead / drawnIn - 1.0) * w));
+                    // (No nearer than kMaxPull back brings it, the tip as far ahead as it is now.)
+                    const double depth = -Dot(d, Rotate(before, { 0, 0, 1 }));
+                    if (depth > 1e-6)
+                        zoomTarget = std::fmax(zoomTarget, depth / (depth + kMaxPull * postfx::GameUnitsPerMetre()));
+                }
             }
-            // (Turning the head: to the kept edge; widening, the edge of the view as it is widened now - nothing
-            // while the zoom keeps the tip, the rest when it can't (at its widest, or catching up). Last frame's
-            // zoom: the sky's preview has the same.)
+            // (Turning the head: to the kept edge; widening, only what the widened view can't keep - the tip
+            // nearly off the screen (90% of the way) at the view as widened now: the head stays still while
+            // the lens does the work, and turns only at its widest. Last frame's zoom: the sky's preview has
+            // the same.)
             const double zoomed = widen ? Clamp(s.keepZoom, kMinZoom, 1.0) : 1.0;
-            tiltTarget = Clamp(Past(below, std::atan(kEdge / (cotY * zoomed))) * w, -kMaxTilt, kMaxTilt);
-            turnTarget = Clamp(Past(aside, std::atan(kEdge / (cotX * zoomed))) * w, -kMaxTurn, kMaxTurn);
+            const double tiltEdge = kEdge;
+            tiltTarget = Clamp(Past(below, std::atan(tiltEdge / (cotY * zoomed))) * w, -kMaxTilt, kMaxTilt);
+            turnTarget = Clamp(Past(aside, std::atan(tiltEdge / (cotX * zoomed))) * w, -kMaxTurn, kMaxTurn);
         }
         const double tiltGoal = tiltTarget, turnGoal = turnTarget;
         double pitch = s.keepPitch, yaw = s.keepYaw, pitchRate = s.keepPitchRate, yawRate = s.keepYawRate;
         double zoom = s.keepZoom, zoomRate = s.keepZoomRate;
         double tiltGoalRate = 0, turnGoalRate = 0;
+        // (Widening: the widest zoom asked for, held 0.4 s - a landing's bounces and the next small jump keep it
+        // out rather than breathing it in and out - then let go of slowly.)
+        double hold = s.keepZoomHold, holdTime = s.keepHoldTime;
+        double reachEased = reach < 0.0 ? 0.0 : reach, reachRate = 0.0;
         if (snap || dt <= 0) {
             pitch = tiltTarget;
             yaw = turnTarget;
             pitchRate = yawRate = 0;
-            zoom = zoomTarget;
+            zoom = hold = zoomTarget;
             zoomRate = 0;
+            holdTime = 0;
         } else {
-            // (The zoom on a spring of its own: out at 14/s - a landing nose down takes the front out in ~0.2 s - and
-            // back in slowly, 2.5/s, so it eases back over a second or so: never a step, never breathing in and out.)
-            CriticalSpring(zoom, zoomRate, zoomTarget, zoomTarget < zoom ? 14.0 : 2.5, dt);
+            if (reach >= 0.0 && reachSeen > 0.0) {
+                reachEased = reachSeen + (reach - reachSeen) * LowPassAlpha(10.0, dt);
+                reachRate = reachRateSeen + ((reachEased - reachSeen) / dt - reachRateSeen) * LowPassAlpha(6.0, dt);
+            }
+            if (zoomTarget <= hold || flip > 0.0) {  // (a flip: no holding back, the eye on its spring home)
+                hold = zoomTarget;
+                holdTime = 0;
+            } else {
+                holdTime += dt;
+                if (holdTime > 0.2)
+                    hold += (zoomTarget - hold) * LowPassAlpha(4.0, dt);
+            }
+            // (The zoom on a spring of its own, after the held target: out at 9/s - it started early, so that
+            // keeps up with a landing nose down without a lurch - and back in at 2/s, eased in over about a second.)
+            CriticalSpring(zoom, zoomRate, hold, hold < zoom ? 12.0 : 4.0, dt);
             zoom = Clamp(zoom, kMinZoom, 1.0);
             // (While a target grows - the tip heading out - aimed a little ahead of it by how fast it grows
             // (eased), so the spring starts sooner; nothing added as it comes back in.)
@@ -1251,6 +1368,16 @@ bool Orient(Model& m, const double view[16], double dt, bool commit, Frame& f)
             s.keepTurnGoalRate = turnGoalRate;
             s.keepZoom = zoom;
             s.keepZoomRate = zoomRate;
+            s.keepZoomHold = hold;
+            s.keepHoldTime = holdTime;
+            s.keepReach = reachEased;
+            s.keepReachRate = reachRate;
+            if (!widen || !on)
+                s.keepReachUsual = -1.0;
+            else if (reach >= 0.0 && (snap || dt <= 0 || s.keepReachUsual < 0.0))
+                s.keepReachUsual = reachEased;
+            else if (reach >= 0.0 && !s.inAir)
+                s.keepReachUsual += (reachEased - s.keepReachUsual) * LowPassAlpha(0.33, dt);
             const double airTo = s.inAir ? 1.0 : 0.0;
             s.keepAir = snap || dt <= 0 ? airTo : s.keepAir + (airTo - s.keepAir) * LowPassAlpha(airTo > s.keepAir ? 6.0 : 3.0, dt);
             s.keepFade = snap || dt <= 0 ? fadeTo : s.keepFade + (fadeTo - s.keepFade) * LowPassAlpha(fadeTo < s.keepFade ? 8.0 : 4.0, dt);
@@ -1258,8 +1385,22 @@ bool Orient(Model& m, const double view[16], double dt, bool commit, Frame& f)
         tel.keepTiltDeg = pitch * kRadToDeg;
         tel.keepTurnDeg = yaw * kRadToDeg;
         tel.keepZoom = zoom;
+        // (Through a flip the view is on the bike, where the front never leaves the picture: the tilt / turn let go
+        // as it takes over - kept as well, it drove the view past the head's look - its spring easing home under it.)
         if (pitch != 0.0 || yaw != 0.0)
-            rot = Turned(pitch, yaw);
+            rot = Turned(pitch * (1.0 - flip), yaw * (1.0 - flip));
+        // The eye moved back along the view as it is now turned, for the tip as far ahead as it was last seen (held
+        // while it isn't measured - the look keys, a crash - so the eye comes forward on its spring, never a step).
+        if (widen) {
+            if (use) {
+                const double depth = -Dot(d, Rotate(rot, { 0, 0, 1 }));
+                if (depth > 0.0 && commit)
+                    s.keepDepth = depth;
+            }
+            const double pull = zoom < 1.0 ? std::fmin(s.keepDepth * (1.0 / zoom - 1.0), kMaxPull * postfx::GameUnitsPerMetre()) : 0.0;
+            f.keepShift = Rotate(rot, { 0, 0, 1 }) * pull;
+            tel.keepPullM = pull / postfx::GameUnitsPerMetre();
+        }
     }
 
     f.rot      = Normalize(rot);
@@ -1523,7 +1664,7 @@ bool FinishFrame(const double view[16], double correction[16])
 
     const double verticalOffset = (s.smoothHeight - rawHeight) + s.neckOffset;
     const Vec3 headOffset = g_frame.offsetFwd * g_frame.forwardOffset + g_frame.offsetUp * g_frame.heightOffset;
-    const Vec3 eye = rawPos + headOffset + g_frame.leanShift + worldUp * verticalOffset;
+    const Vec3 eye = rawPos + headOffset + g_frame.leanShift + g_frame.keepShift + worldUp * verticalOffset;
 
     // ---- 8. Rebuild the view matrix and derive the eye-space correction -----------------
     const Vec3 R = Rotate(g_frame.rot, { 1, 0, 0 });
@@ -1672,9 +1813,11 @@ bool LookOnlyUpdate(const double view[16], double correction[16])
 
 double LookTurn() { return g_lookTurn; }
 
-double ViewZoom()
+// (Keep bike in view moves the eye back now, not the field of view: the projection is the game's.)
+double ViewZoom() { return 1.0; }
+
+double KeepViewScale()
 {
-    // (As of the last Update(): only while the mod's camera runs - not with it off, in a menu or paused.)
     const State& s = g_model.state;
     if (!s.valid || !g_frame.valid || NowSeconds() - g_lastCommitWallTime > 0.25)
         return 1.0;

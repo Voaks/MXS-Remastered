@@ -2393,8 +2393,30 @@ GLint APIENTRY Wrap_glGetUniformLocationARB(GLuint program, const GLchar* name)
 // sky's - zoomed out by its x and y scale (its depth left alone), before anything notes it, so the effects, the
 // shadows and everything the mod places on screen go by the view as drawn. The game's own field of view noted
 // first (Keep bike in view measures against it). value itself when nothing changes.
-const GLfloat* WidenProjection(GLsizei count, GLboolean transpose, const GLfloat* value, GLfloat* widened)
+// But the HUD and the menus: the game draws them with the sky's program and the very same perspective, sent
+// again after a small scaled u_modelview at a depth of -1 - widened, the whole menu shrank toward the middle.
+// So per program: the projection as the game sent it, the zoom in the driver now, and whether its last
+// u_modelview was a HUD one (KeepProjectionFitting). noteIt false: the HUD's copy, kept from the effects' notes.
+struct WidenedProjection {
+    GLint location = -1;
+    GLboolean transpose = GL_FALSE;
+    GLfloat original[16] = {};
+    double sent = 1.0;  // the zoom the driver has
+    bool hud = false;   // its last u_modelview was the HUD's
+};
+std::unordered_map<GLuint, WidenedProjection> g_widenedProjection;  // render thread only; empty until widened
+
+void ZoomProjection(const GLfloat* value, double zoom, GLfloat* out)
 {
+    std::copy(value, value + 16, out);
+    out[0] = static_cast<GLfloat>(value[0] * zoom);  // (the diagonal: the same place transposed or not)
+    out[5] = static_cast<GLfloat>(value[5] * zoom);
+}
+
+const GLfloat* WidenProjection(GLuint program, GLint location, GLsizei count, GLboolean transpose,
+                               const GLfloat* value, GLfloat* widened, bool& noteIt)
+{
+    noteIt = true;
     if (!value || count != 1)
         return value;
     GLfloat columns[16];
@@ -2403,50 +2425,104 @@ const GLfloat* WidenProjection(GLsizei count, GLboolean transpose, const GLfloat
             columns[c * 4 + r] = transpose ? value[r * 4 + c] : value[c * 4 + r];
     if (!IsPerspectiveMatrix(columns))
         return value;
-    postfx::NoteGameFieldOfView(std::fabs(value[5]), std::fabs(value[0]));
-    const double zoom = camera::ViewZoom();
-    if (zoom >= 0.9999)
+    double zoom = camera::ViewZoom();
+    if (zoom >= 0.9999 && g_widenedProjection.empty())
         return value;
-    std::copy(value, value + 16, widened);
-    widened[0] = static_cast<GLfloat>(value[0] * zoom);  // (the diagonal: the same place transposed or not)
-    widened[5] = static_cast<GLfloat>(value[5] * zoom);
+    WidenedProjection& w = g_widenedProjection[program];
+    w.location = location;
+    w.transpose = transpose;
+    std::copy(value, value + 16, w.original);
+    if (w.hud) {
+        noteIt = false;  // (the same matrix as the world's: nothing new for the effects)
+        zoom = 1.0;
+    } else {
+        postfx::NoteGameFieldOfView(std::fabs(value[5]), std::fabs(value[0]));
+    }
+    w.sent = zoom >= 0.9999 ? 1.0 : zoom;
+    if (w.sent == 1.0)
+        return value;
+    ZoomProjection(value, zoom, widened);
     return widened;
+}
+
+// After each u_modelview upload while widening: whether it is the HUD's (scaled or flat, at a depth of -1), and
+// the program's projection sent again when it should change - unwidened for the HUD, widened back for the world.
+void KeepProjectionFitting(GLuint program, GLint location, GLboolean transpose, const GLfloat* value)
+{
+    if (g_widenedProjection.empty() || !value || location < 0)
+        return;
+    const auto found = g_widenedProjection.find(program);
+    if (found == g_widenedProjection.end() || found->second.location == location)
+        return;
+    AcquireSRWLockShared(&g_lock);
+    const bool isModelview = g_modelviewUniforms.count(UniformKey(program, location)) != 0;
+    ReleaseSRWLockShared(&g_lock);
+    if (!isModelview)
+        return;
+    GLfloat m[16];
+    for (int r = 0; r < 4; ++r)
+        for (int c = 0; c < 4; ++c)
+            m[c * 4 + r] = transpose ? value[r * 4 + c] : value[c * 4 + r];
+    WidenedProjection& w = found->second;
+    w.hud = IsIdentity(m) || (!IsRigid(m) && std::fabs(m[14] + 1.0f) < 1e-3f);
+    double wanted = w.hud ? 1.0 : camera::ViewZoom();
+    if (wanted >= 0.9999)
+        wanted = 1.0;
+    const PFN_UniformMatrix4fv upload = real_glUniformMatrix4fv ? real_glUniformMatrix4fv : real_glUniformMatrix4fvARB;
+    if (std::fabs(wanted - w.sent) < 1e-5 || program != g_program || w.location < 0 || !upload)
+        return;
+    GLfloat sent[16];
+    ZoomProjection(w.original, wanted, sent);
+    upload(w.location, 1, w.transpose, sent);
+    w.sent = wanted;
 }
 
 void APIENTRY Wrap_glUniformMatrix4fv(GLint location, GLsizei count, GLboolean transpose, const GLfloat* value)
 {
     DumpUniform("glUniformMatrix4fv", g_program, location, count, transpose, value, 16);
     GLfloat widened[16];
-    value = WidenProjection(count, transpose, value, widened);
+    bool noteIt = true;
+    value = WidenProjection(g_program, location, count, transpose, value, widened, noteIt);
     GLfloat scratch[16];
     const GLfloat* uploaded = CorrectModelview(g_program, location, count, transpose, value, scratch);
     uploaded = NoteSkinnedView(g_program, location, count, transpose, value, uploaded, scratch);
-    NoteSceneMatrix(g_program, location, count, transpose, value, uploaded);
+    if (noteIt)
+        NoteSceneMatrix(g_program, location, count, transpose, value, uploaded);
     real_glUniformMatrix4fv(location, count, transpose, uploaded);
+    if (count == 1)
+        KeepProjectionFitting(g_program, location, transpose, value);
 }
 
 void APIENTRY Wrap_glUniformMatrix4fvARB(GLint location, GLsizei count, GLboolean transpose, const GLfloat* value)
 {
     DumpUniform("glUniformMatrix4fvARB", g_program, location, count, transpose, value, 16);
     GLfloat widened[16];
-    value = WidenProjection(count, transpose, value, widened);
+    bool noteIt = true;
+    value = WidenProjection(g_program, location, count, transpose, value, widened, noteIt);
     GLfloat scratch[16];
     const GLfloat* uploaded = CorrectModelview(g_program, location, count, transpose, value, scratch);
     uploaded = NoteSkinnedView(g_program, location, count, transpose, value, uploaded, scratch);
-    NoteSceneMatrix(g_program, location, count, transpose, value, uploaded);
+    if (noteIt)
+        NoteSceneMatrix(g_program, location, count, transpose, value, uploaded);
     real_glUniformMatrix4fvARB(location, count, transpose, uploaded);
+    if (count == 1)
+        KeepProjectionFitting(g_program, location, transpose, value);
 }
 
 void APIENTRY Wrap_glProgramUniformMatrix4fv(GLuint program, GLint location, GLsizei count, GLboolean transpose, const GLfloat* value)
 {
     DumpUniform("glProgramUniformMatrix4fv", program, location, count, transpose, value, 16);
     GLfloat widened[16];
-    value = WidenProjection(count, transpose, value, widened);
+    bool noteIt = true;
+    value = WidenProjection(program, location, count, transpose, value, widened, noteIt);
     GLfloat scratch[16];
     const GLfloat* uploaded = CorrectModelview(program, location, count, transpose, value, scratch);
     uploaded = NoteSkinnedView(program, location, count, transpose, value, uploaded, scratch);
-    NoteSceneMatrix(program, location, count, transpose, value, uploaded);
+    if (noteIt)
+        NoteSceneMatrix(program, location, count, transpose, value, uploaded);
     real_glProgramUniformMatrix4fv(program, location, count, transpose, uploaded);
+    if (count == 1)
+        KeepProjectionFitting(program, location, transpose, value);
 }
 
 // Light directions (and positions) arrive in the game's eye space; returns them turned into
@@ -2494,7 +2570,7 @@ const GLfloat* CorrectLight(GLint location, GLsizei count, const GLfloat* value,
 // frame's camera rotation. Ours: (C R)^T = R^T C^T = u_envmat * C^T.
 const GLfloat* CorrectEnvMatrix(GLint location, GLsizei count, GLboolean transpose, const GLfloat* value, GLfloat* scratch)
 {
-    if (!Correcting(GetConfig()) || !value || count != 1 || transpose)
+    if (!value || count != 1 || transpose)
         return value;
     AcquireSRWLockShared(&g_lock);
     const bool isEnv = g_envUniforms.count(UniformKey(g_program, location)) != 0;
@@ -2507,6 +2583,11 @@ const GLfloat* CorrectEnvMatrix(GLint location, GLsizei count, GLboolean transpo
         for (int r = 0; r < 3; ++r)
             view[c * 4 + r] = value[r * 3 + c];
     view[15] = 1;
+    // (The game's camera this frame, as it turns - sent before its sun, which the time of day turns from
+    // the game's eye space: see postfx::OverrideLight. With the first person mod on or off.)
+    postfx::NoteFrameRotation(view);
+    if (!Correcting(GetConfig()))
+        return value;
     ConsiderSkyRotation(view);
     if (!g_camera.haveCorrection)
         return value;
@@ -4490,7 +4571,7 @@ void StartTrace(double seconds)
                      "sh_real_body_along,marks_repressed,marks_repress_waiting,marks_others_cached,marks_ms,marks_window_still,"
                      "gpu_shadow_flush_ms,gpu_effects_ms,cpu_shadow_flush_ms,cpu_effects_ms,cpu_cast_now_ms,cpu_wheel_watch_ms,"
                      "sh_boxed_out/in,cpu_draw_hooks_ms,draws_hooked,sh_flush_kindices_c0/c1/c2/c3,draw_parts_ms_snapshots/checks/bones/wheels/shadow/dirt/wet,"
-                     "see_redrawn,see_calls,see_flushes,cpu_see_redraw_ms,cpu_see_ready_ms,see_far_left_out,whip,game_step_ms,bike_rest,camera_rest,lean_along,lean_pitch_deg,lean_shift,keep_tilt_deg,keep_turn_deg,keep_below_deg,keep_edge_deg\n");
+                     "see_redrawn,see_calls,see_flushes,cpu_see_redraw_ms,cpu_see_ready_ms,see_far_left_out,whip,game_step_ms,bike_rest,camera_rest,lean_along,lean_pitch_deg,lean_shift,keep_tilt_deg,keep_turn_deg,keep_below_deg,keep_edge_deg,keep_pull_m,flip\n");
     // Times are relative to the key press: the history before it is negative.
     const double now = camera::ContentTime();
     g_traceFrames = 0;
@@ -4538,7 +4619,7 @@ void TraceFrame(bool captured)
             "%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,"
             "%.3f,%.1f,%.2f,%.2f,%.2f,%.2f,%.2f,%.1f,"
             "%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,"
-            "%.1f,%d,%d,%d,%d,%s,%s,%.3f,%.2f,%.2f,%.2f,%.4f,%.2f,%.4f,%.2f,%.2f,%.2f,%.2f\n",
+            "%.1f,%d,%d,%d,%d,%s,%s,%.3f,%.2f,%.2f,%.2f,%.4f,%.2f,%.4f,%.2f,%.2f,%.2f,%.2f,%.3f,%.3f\n",
             t.rawIntervalMs, t.dtMs, g_camera.previews, g_camera.otherRotations,
             t.cut ? 1 : 0, t.reset ? 1 : 0, t.bikeTracked ? 1 : 0, t.bikeFresh ? 1 : 0, t.customWeight,
             t.rawYaw, t.rawPitch, t.rawRoll, t.bikeYaw, t.bikePitch, t.bikeRoll, t.outYaw, t.outPitch, t.outRoll,
@@ -4548,7 +4629,7 @@ void TraceFrame(bool captured)
             g_ground.awayDeg, g_ground.passes, g_ground.game, g_ground.filled, g_ground.open,
             g_ground.note[0] ? g_ground.note : "-", postfx::WheelTraceText(), t.whip, camera::LastStep() * 1000.0,
             t.bikeRestDeg, t.cameraRestDeg, t.leanAlong, t.leanPitchDeg, t.leanShift, t.keepTiltDeg, t.keepTurnDeg,
-            t.keepBelowDeg, t.keepEdgeDeg);
+            t.keepBelowDeg, t.keepEdgeDeg, t.keepPullM, t.flip);
     }
 
     if (!g_trace)
@@ -10684,7 +10765,10 @@ void RaiseGroundAmbient()
         raised[k] = static_cast<GLfloat>(own[k] + add * (most > 0.01 ? own[k] / most : 1.0));
     raised[3] = own[3];
     real_glUniform4fv(g.location, 1, raised);
-    // (What flat ground gets of the sun: its direction, as sent, up in the view it was sent in.)
+    // (What flat ground gets of the sun: its direction, as sent, up in the view it was sent in. As sent means
+    // after CorrectLight - in the view as drawn, not the game's camera: measured in the game's, the share was
+    // off by however far the two views are apart (15-25 deg on a hard landing, 90 looking round) and the
+    // sun's light on the ground was cut to a quarter for those frames - a dark flash.)
     const GLfloat* light = Vector(g.light);
     double view[16], up[3], keep = 1.0;
     if (sun && light && postfx::FrameRenderedView(view, up)) {

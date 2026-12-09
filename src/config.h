@@ -58,7 +58,7 @@ struct Config {
     double maxRollCorrectionDeg = 90.0;
     double steadiness           = 0.6;    // 0..2 how much of the bike's quick jolts (bumps, landings, suspension) the view ignores
     double leanLimiter          = 0.0;    // 0..1 how much of the game camera's swing as you lean forward / back is taken out (0: off)
-    int    keepViewMethod       = 1;      // how Keep bike in view keeps it: 0 the head tilts / turns to it, 1 the view widens (adaptive FOV)
+    int    keepViewMethod       = 1;      // how Keep bike in view keeps it: 0 the head tilts / turns to it, 1 the eyes move back along the view
     double keepFrontInView      = 0.0;    // 0..1 first person: the head tilts down (and turns back) to keep the bike's front end on
                                           // screen when it would drop out of it (0: off; camera.cpp KeepFrontInView)
 

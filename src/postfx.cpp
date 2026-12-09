@@ -591,6 +591,8 @@ struct Frame {
     bool   terrainSnapshot = false;
     bool   haveLight = false;
     float  lightEye[3] = {};
+    bool   haveTurn = false;                   // the game's camera's rotation this frame, before its view is known
+    double turn[16] = {};                      // (NoteFrameRotation: u_envmat, sent ahead of the sun)
 };
 Frame  g_frame;
 double g_lastRaw[16] = {};
@@ -1869,6 +1871,15 @@ Vec3 WorldUp()
 const double* BestRawView()
 {
     return g_frame.haveView ? g_frame.raw : (g_haveLastRaw ? g_lastRaw : nullptr);
+}
+
+// The game's camera as it turns this frame, for directions only (the sun): its view once known, else its
+// rotation sent ahead of the sun (NoteFrameRotation), else last frame's. (Last frame's alone put the moved
+// sun off by however far the game's camera turned in a frame: 6 deg on a hard landing, 40-135 in a crash -
+// the ground and the bike lit from somewhere else for a frame, a flash.)
+const double* RawTurnNow()
+{
+    return g_frame.haveView ? g_frame.raw : g_frame.haveTurn ? g_frame.turn : (g_haveLastRaw ? g_lastRaw : nullptr);
 }
 
 // The game's sun from a light uniform in its eye space.
@@ -9779,6 +9790,14 @@ void NoteProjection(const float m[16], bool fromCamera)
     (fromCamera ? g_haveProjCamera : g_haveProjOther) = true;
 }
 
+void NoteFrameRotation(const double view[16])
+{
+    if (g_frame.haveTurn || g_frame.haveView)
+        return;  // (the first this frame: the camera's)
+    std::copy(view, view + 16, g_frame.turn);
+    g_frame.haveTurn = true;
+}
+
 void NoteGameLight(const float* value, int components)
 {
     if (!value || (components == 4 && value[3] != 0.0f))
@@ -9789,7 +9808,7 @@ void NoteGameLight(const float* value, int components)
     // The game lit this frame with this frame's view: only that gives the sun exactly (it is
     // worked out again from this upload once the frame's camera is known).
     Vec3 sun;
-    if (const double* raw = g_frame.haveView || !g_haveGameSun ? BestRawView() : nullptr) {
+    if (const double* raw = g_frame.haveView || g_frame.haveTurn || !g_haveGameSun ? RawTurnNow() : nullptr) {
         if (SunFromEye(raw, value, sun)) {
             g_gameSun = sun;
             g_haveGameSun = true;
@@ -9802,7 +9821,7 @@ constexpr double kMovedSunMore = 1.3;  // how much more light flat ground may ge
 bool OverrideLight(const float* value, int count, int components, float* out)
 {
     const Config& cfg = GetConfig();
-    const double* raw = BestRawView();
+    const double* raw = RawTurnNow();
     if (!cfg.shaders || !cfg.moveSun || cfg.timeOfDay < 0 || !raw || !value || !g_haveGameSun)
         return false;
     const timeofday::Sky sky = timeofday::Compute(cfg.timeOfDay, g_gameSun, WorldUp(), cfg.nightBrightness);

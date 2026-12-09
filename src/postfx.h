@@ -23,6 +23,7 @@ void NoteProjection(const float m[16], bool fromCamera);
 // The light direction the game sent to its shaders (before any change of ours), in the eye
 // space of its own camera. components: 3, or 4 with w = 0 for a direction.
 void NoteGameLight(const float* value, int components);
+void NoteFrameRotation(const double view[16]);  // the game's camera this frame, rotation only (from u_envmat, before the sun)
 
 // Time of day: the light directions to upload instead of the game's (same layout as value),
 // turning the game's own sun. Returns false to keep the game's.

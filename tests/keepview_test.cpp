@@ -117,7 +117,8 @@ const camera::Telemetry& Draw(V bike, double bikeYaw, V eye, double camPitch)
 }
 
 double Clamp01(double x) { return x < 0 ? 0 : x > 1 ? 1 : x; }
-int g_method = 0;  // Config::keepViewMethod for the rides: 0 turning the head, 1 widening the view
+int g_method = 0;
+double g_bounce = 0.0;  // the bouncy landing's rock (deg)  // Config::keepViewMethod for the rides: 0 turning the head, 1 widening the view
 double g_skyOff = 0;  // the sky's previewed rotation against the world's, this frame (largest element)
 
 // The bike's rotation (model -> world): yaw (0 = facing +x), then rolled about its forward axis.
@@ -188,7 +189,7 @@ const camera::Telemetry& DrawWhip(V bike, double bikeYaw, double bikeRoll, V eye
         e[rr] = fin[0 * 4 + rr] * tip.x + fin[1 * 4 + rr] * tip.y + fin[2 * 4 + rr] * tip.z + fin[12 + rr];
     const double cotY = 1.0 / std::tan(kHalfFovY * kDeg), cotX = cotY / 1.7778;
     ahead = e[2] < 0;
-    // (Widening the view: the projection as the game's times the zoom - proc_hooks' WidenProjection.)
+    // (The projection as the game's (camera::ViewZoom: 1 now - keep bike in view moves the eye instead).)
     const double zoom = camera::ViewZoom();
     ndcX = e[0] * cotX * zoom / -e[2];
     ndcY = e[1] * cotY * zoom / -e[2];
@@ -196,6 +197,7 @@ const camera::Telemetry& DrawWhip(V bike, double bikeYaw, double bikeRoll, V eye
 }
 
 struct Whip {
+    double maxFlip = 0;      // the flip weight's highest (a whip is no flip: 0)
     double worst = 0;        // the tip's furthest from the middle (max of |x|, |y| in -1..1; > 1 off screen)
     double turn = 0, tilt = 0;
     double jerk = 0;         // the correction's largest change of speed in a frame (deg/s per frame)
@@ -213,6 +215,10 @@ struct Whip {
     double zoomJerk = 0;     // ...its rate's largest change in a frame (1/s per frame)
     double endZoom = 1;      // ...at the end of the ride (the swing back 1 s before)
     double lastZoom = 1, lastZoomRate = 0;
+    double restZoom = 1;     // ...riding along before it all (before 3 s), the most it zoomed out
+    int zoomTurns = 0;       // ...how often it turned from widening to narrowing or back (breathing in and out)
+    double lastZoomSign = 0;
+    double tiltTravel = 0;   // the head's tilt and turn, all the way it moved (deg)
     bool tracked = true;
 };
 
@@ -257,6 +263,9 @@ Whip RideWhip(double keep, double camPitchDeg = -6.0, double whipYawDeg = 70.0, 
         const double s = out * out * (3 - 2 * out);
         const double bikeYaw = yaw + whipYawDeg * kDeg * s, bikeRoll = whipRollDeg * kDeg * s;
         g_bikePitch = g_noseDown * kDeg * s;
+        // (A bouncy landing: the suspension rocking the bike 2.5 times a second, dying away, from 3.35 s.)
+        if (g_bounce != 0.0 && tp > 3.35)
+            g_bikePitch += g_bounce * kDeg * std::sin(2.0 * 3.14159265 * 2.5 * (tp - 3.35)) * std::exp(-2.0 * (tp - 3.35));
         const double eyeOnBike[3] = { 0, 3.0, 0 };
         // (Thrown: from 2.9 s the eyes leave the bike, up and to the side, as a rider thrown off.)
         const V eye = OnBike(pos, bikeYaw, bikeRoll, eyeOnBike) + V{ 0, 0.5, 1.0 } * (thrown * Clamp01((tp - 2.9) / 0.3));
@@ -274,6 +283,7 @@ Whip RideWhip(double keep, double camPitchDeg = -6.0, double whipYawDeg = 70.0, 
             w.tilt = std::fmax(w.tilt, tel.keepTiltDeg);
             w.sky = std::fmax(w.sky, g_skyOff);
             w.airborne = std::fmax(w.airborne, tel.airborne);
+            w.maxFlip = std::fmax(w.maxFlip, tel.flip);
             const double step = t - w.lastT;
             if (step > 0) {
                 const double tiltRate = (tel.keepTiltDeg - w.lastTilt) / step, turnRate = (tel.keepTurnDeg - w.lastTurn) / step;
@@ -282,16 +292,27 @@ Whip RideWhip(double keep, double camPitchDeg = -6.0, double whipYawDeg = 70.0, 
                 w.lastTiltRate = tiltRate;
                 w.lastTurnRate = turnRate;
             }
-            const double zoom = camera::ViewZoom();
+            const double zoom = camera::KeepViewScale();
             w.minZoom = std::fmin(w.minZoom, zoom);
+            if (tp < 3.0)
+                w.restZoom = std::fmin(w.restZoom, zoom);
             w.endZoom = zoom;
             if (step > 0) {
                 const double zoomRate = (zoom - w.lastZoom) / step;
+                if (std::fabs(zoomRate) > 0.05) {
+                    const double sign = zoomRate > 0 ? 1.0 : -1.0;
+                    if (w.lastZoomSign != 0 && sign != w.lastZoomSign)
+                        ++w.zoomTurns;
+                    w.lastZoomSign = sign;
+                }
+                if (getenv("KEEP_ZOOM")) printf("    t %.3f zoom %.3f tilt %.1f y %+.2f\n", t, zoom, tel.keepTiltDeg, y);
                 if (w.frames > 1)
                     w.zoomJerk = std::fmax(w.zoomJerk, std::fabs(zoomRate - w.lastZoomRate));
                 w.lastZoomRate = zoomRate;
             }
             w.lastZoom = zoom;
+            if (w.frames > 0)
+                w.tiltTravel += std::fabs(tel.keepTiltDeg - w.lastTilt) + std::fabs(tel.keepTurnDeg - w.lastTurn);
             w.lastTilt = tel.keepTiltDeg;
             w.lastTurn = tel.keepTurnDeg;
             w.lastT = t;
@@ -312,6 +333,137 @@ Whip RideWhip(double keep, double camPitchDeg = -6.0, double whipYawDeg = 70.0, 
         Sleep(7);
     }
     return w;
+}
+
+// A front flip: off a lip at 2.0 s, 1.6 s in the air, the bike turned a whole turn nose first from 2.15 s to 3.45 s
+// (its fastest ~420 deg/s) and landed level. The game camera sits on the rider's head (on the bike, 10 deg down from
+// it, upside down with it). The view should be where the head looks all the way round - never facing back or
+// sideways - and settle as usual after.
+struct Flip {
+    double worstOff = 0;      // while the view is all on the bike: its look / up off the head's (deg)
+    double worstSpin = 0;     // the view's fastest turn (deg/s)
+    double bikeSpin = 0;      // ...and the bike's
+    double afterYaw = 0;      // 0.6 s after landing: the view's heading off the way ridden (deg)
+    double flipFrames = 0, frames = 0;
+    bool tracked = true;
+};
+
+void ViewFromAxes(V eye, V right, V up, V back, double m[16])
+{
+    const V axes[3] = { right, up, back };
+    for (int r = 0; r < 3; ++r) {
+        m[0 * 4 + r] = axes[r].x;
+        m[1 * 4 + r] = axes[r].y;
+        m[2 * 4 + r] = axes[r].z;
+        m[3 * 4 + r] = -Dot(axes[r], eye);
+        m[r * 4 + 3] = 0;
+    }
+    m[15] = 1;
+}
+
+double AngleDeg(V a, V b)
+{
+    const double c = Dot(Normalize(a), Normalize(b));
+    return std::acos(c > 1 ? 1 : c < -1 ? -1 : c) / kDeg;
+}
+
+Flip RideFlip(bool custom, double turnSign = -1.0)
+{
+    Config& cfg = EditConfig();
+    cfg.customCamera = custom;
+    cfg.cameraAngleDeg = 10.0;
+    cfg.steadiness = 0.6;
+    cfg.pitchLock = 0.5;
+    cfg.horizonLock = 0.85;
+    cfg.maxRollCorrectionDeg = 90.0;
+    cfg.whipLock = 0.3;
+    cfg.leanLimiter = 0.3;
+    cfg.keepFrontInView = 1.0;
+    cfg.keepViewMethod = 1;
+    camera::Reset();
+    bike::Reset();
+    Flip f;
+    const double yaw = 0.3, down = 10.0 * kDeg;
+    const V fwd{ std::cos(yaw), 0, std::sin(yaw) };
+    LARGE_INTEGER frequency, start, now;
+    QueryPerformanceFrequency(&frequency);
+    QueryPerformanceCounter(&start);
+    V lastLook{}, lastBike{};
+    double lastT = 0;
+    for (;;) {
+        QueryPerformanceCounter(&now);
+        const double t = double(now.QuadPart - start.QuadPart) / frequency.QuadPart;
+        if (t > 4.4)
+            break;
+        V pos = fwd * (kSpeed * t);
+        if (t > 2.0 && t < 3.6) {
+            const double air = t - 2.0;
+            pos.y = 9.81 * 0.8 * air - 0.5 * 9.81 * air * air;
+        }
+        const double turn = Clamp01((t - 2.15) / 1.3);
+        g_bikePitch = turnSign * 2.0 * kPi * turn * turn * (3 - 2 * turn);
+        V r, u, b;
+        BikeAxes(yaw, 0.0, r, u, b);
+        const double eyeOnBike[3] = { 0, 3.0, 0 };
+        const V eye = OnBike(pos, yaw, 0.0, eyeOnBike);
+        // (The game camera: the bike's axes turned 10 deg down about its right.)
+        const V camFwd = (b * -1.0) * std::cos(down) + u * -std::sin(down);
+        const V camUp = u * std::cos(down) + (b * -1.0) * std::sin(down);
+        double view[16];
+        ViewFromAxes(eye, r, camUp, camFwd * -1.0, view);
+        double model[16] = { r.x, r.y, r.z, 0, u.x, u.y, u.z, 0, b.x, b.y, b.z, 0, pos.x, pos.y, pos.z, 1 };
+        float viewModel[16];
+        for (int c = 0; c < 4; ++c)
+            for (int rr = 0; rr < 4; ++rr) {
+                double sum = 0;
+                for (int k = 0; k < 4; ++k)
+                    sum += view[k * 4 + rr] * model[c * 4 + k];
+                viewModel[c * 4 + rr] = float(sum);
+            }
+        camera::FrameTick();
+        bike::BeginFrame(view);
+        double correction[16];
+        camera::Update(view, correction);
+        bike::Observe(0, viewModel);
+        bike::EndFrame(camera::GameTime(), camera::FrameInterval());
+        const camera::Telemetry& tel = camera::LastTelemetry();
+        double fin[16];
+        for (int c = 0; c < 4; ++c)
+            for (int rr = 0; rr < 4; ++rr) {
+                double sum = 0;
+                for (int k = 0; k < 4; ++k)
+                    sum += correction[k * 4 + rr] * view[c * 4 + k];
+                fin[c * 4 + rr] = sum;
+            }
+        const V look{ -fin[2], -fin[6], -fin[10] }, viewUp{ fin[1], fin[5], fin[9] };
+        if (t > 1.5) {
+            f.tracked &= tel.bikeTracked;
+            ++f.frames;
+            if (tel.flip > 0.999) {
+                ++f.flipFrames;
+                f.worstOff = std::fmax(f.worstOff, std::fmax(AngleDeg(look, camFwd), AngleDeg(viewUp, camUp)));
+            }
+            const double step = t - lastT;
+            if (step > 0 && f.frames > 1) {
+                f.worstSpin = std::fmax(f.worstSpin, AngleDeg(look, lastLook) / step);
+                f.bikeSpin = std::fmax(f.bikeSpin, AngleDeg(b * -1.0, lastBike) / step);
+            }
+            if (getenv("FLIP_DEBUG"))
+                printf("    t %.3f flip %.2f look off %.1f up off %.1f spin %.0f tilt %.1f whip %.2f pull %.2f\n", t, tel.flip,
+                       AngleDeg(look, camFwd), AngleDeg(viewUp, camUp), t - lastT > 0 ? AngleDeg(look, lastLook) / (t - lastT) : 0.0,
+                       tel.keepTiltDeg, tel.whip, tel.keepPullM);
+            if (t > 4.2) {
+                const V flat{ look.x, 0, look.z };
+                f.afterYaw = std::fmax(f.afterYaw, AngleDeg(flat, fwd));
+            }
+        }
+        lastLook = look;
+        lastBike = b * -1.0;
+        lastT = t;
+        Sleep(7);
+    }
+    g_bikePitch = 0;
+    return f;
 }
 
 struct Result {
@@ -372,6 +524,11 @@ Result Ride(double keep, double camPitchDeg)
 int main()
 {
     timeBeginPeriod(1);  // (frames ~8 ms apart, as the game's: Sleep's usual 15 ms tick otherwise)
+    if (getenv("FLIP_ONLY")) {  // (just the front flip, printed frame by frame with FLIP_DEBUG)
+        const Flip f = RideFlip(getenv("FLIP_GAME") == nullptr, getenv("FLIP_BACK") ? 1.0 : -1.0);
+        printf("off %.1f deg, flipped %.0f frames, spin %.0f (bike %.0f), after %.1f\n", f.worstOff, f.flipFrames, f.worstSpin, f.bikeSpin, f.afterYaw);
+        return 0;
+    }
     const double tipBelowLevel = std::atan2(3.0 - kFender[1], -kFender[2]) / kDeg;
     const double edge = std::atan(0.8 * std::tan(kHalfFovY * kDeg)) / kDeg;
     printf("The fender's tip %.1f deg below level from the eyes; the kept edge %.1f deg below the view's middle\n",
@@ -464,10 +621,10 @@ int main()
     printf("  keep bike in view 100%%: with the swing held, tilted %+.1f deg, turned %+.1f deg (on the bike: %+.1f deg)\n", cr.endTilt, cr.endTurn, w1.endTilt);
     Check(std::fabs(cr.endTilt) < 1.0 && std::fabs(cr.endTurn) < 1.0, "thrown off: it lets the bike go");
 
-    // ---- Widening the view (Config::keepViewMethod 1): the view zooms out (to 1/0.7 of the game's at most) before
-    // the head turns at all; only what the widest view can't keep is left to the tilt / turn.
+    // ---- Moving the eye back (Config::keepViewMethod 1): the eye moves back along the view (bringing the tip to 0.7 of
+    // the way at most - "zoomed" below) before the head turns at all; only what that can't keep is left to the tilt / turn.
     g_method = 1;
-    printf("\nWidening the view, a landing: the bike pitched 30 deg nose down in 0.35 s under the view (the tip 41 deg below the middle before it)\n");
+    printf("\nMoving the eye back, a landing: the bike pitched 30 deg nose down in 0.35 s under the view (the tip 41 deg below the middle before it)\n");
     g_noseDown = -30.0;
     const Whip wn1 = RideWhip(0.5, -6.0, 0.0, 0.0), wn2 = RideWhip(1.0, -6.0, 0.0, 0.0);
     g_noseDown = 0.0;
@@ -475,28 +632,74 @@ int main()
            wn1.worst, wn1.minZoom, wn1.tilt, n1.tilt, wn1.offTime * 1000, n0.offTime * 1000, wn1.zoomJerk);
     printf("  100%%: the tip at most %.2f of the way to the edge, zoomed to %.2f, tilted %+.1f deg (%+.1f), off screen %.0f ms\n",
            wn2.worst, wn2.minZoom, wn2.tilt, n2.tilt, wn2.offTime * 1000);
-    Check(std::fabs(wn1.minZoom - 0.7) < 0.01, "widening: zoomed out as far as it goes (1.4x) before turning");
-    Check(wn1.tilt < n1.tilt - 8.0 && wn2.tilt < n2.tilt - 8.0, "widening: the head tilts far less than turning it alone");
-    Check(wn1.offTime < 0.25 * n0.offTime && wn2.worst <= wn1.worst + 0.02, "widening: the front stays in the picture (100% no less than 50%)");
+    Check(std::fabs(wn1.minZoom - 0.7) < 0.01, "moving back: as far back as it goes before turning");
+    Check(wn1.tilt < n1.tilt - 8.0 && wn2.tilt < n2.tilt - 8.0, "moving back: the head tilts far less than turning it alone");
+    Check(wn1.offTime < 0.25 * n0.offTime && wn2.worst <= wn1.worst + 0.02, "moving back: the front stays in the picture (100% no less than 50%)");
 
-    printf("\nWidening the view, a smaller landing: the view 25 deg down (the front in view), nosed 30 deg down, back level from 3.6 s\n");
+    printf("\nMoving the eye back, a smaller landing: the view 25 deg down (the front in view), nosed 30 deg down, back level from 3.6 s\n");
     g_noseDown = -30.0;
     const Whip wb = RideWhip(0.5, -25.0, 0.0, 0.0);
     g_noseDown = 0.0;
     printf("  50%%: zoomed to %.2f, tilted %+.1f deg (turning the head alone: %+.1f), the tip at most %.2f of the way to the edge; back to %.2f at the end (1 s after)\n",
            wb.minZoom, wb.tilt, b1.tilt, wb.worst, wb.endZoom);
-    Check(wb.minZoom < 0.75 && wb.worst < 1.1, "widening: zoomed out, the front kept in the picture (a moment's dip at most)");
-    Check(wb.tilt < b1.tilt - 5.0, "widening: tilts less than turning the head alone (what 1.4x wider can't keep, at this test's narrow 35 deg view)");
-    Check(wb.endZoom > 0.9, "widening: eases back in once the front is back in view");
+    Check(wb.minZoom < 0.75 && wb.worst < 1.1, "moving back: moved back, the front kept in the picture (a moment's dip at most)");
+    Check(wb.tilt < b1.tilt - 5.0, "moving back: tilts less than turning the head alone");
+    Check(wb.endZoom > 0.9, "moving back: comes forward again once the front is back in view");
 
-    printf("\nWidening the view, the leaned whip under a held view (70 deg across, laid over 25 deg in 0.35 s)\n");
+    printf("\nMoving the eye back, the leaned whip under a held view (70 deg across, laid over 25 deg in 0.35 s)\n");
     const Whip ww = RideWhip(1.0), wst = RideWhip(1.0, -6.0, 70.0, -25.0, true);
     printf("  100%%: the tip at most %.2f of the way to the edge (%.2f with it off), zoomed to %.2f, tilted %+.1f (%+.1f), its zoom's rate changed by at most %.2f/s in a frame (stepped: %.2f, at most %.2f of the way)\n",
            ww.worst, w0.worst, ww.minZoom, ww.tilt, w1.tilt, ww.zoomJerk, wst.zoomJerk, wst.worst);
-    Check(ww.worst <= 1.0 && wst.worst <= 1.0, "widening, the whip: the tip stays on screen on every frame");
-    Check(ww.sky < 1e-6, "widening: the sky turns exactly with the world");
-    Check(ww.jerk < 60.0 && wst.zoomJerk < 2.0 * ww.zoomJerk + 0.5, "widening: smooth, and as smooth in physics steps");
+    Check(ww.worst <= 1.0 && wst.worst <= 1.0, "moving back, the whip: the tip stays on screen on every frame");
+    Check(ww.sky < 1e-6, "moving back: the sky turns exactly with the world");
+    Check(ww.jerk < 60.0 && wst.zoomJerk < 2.0 * ww.zoomJerk + 0.5, "moving back: smooth, and as smooth in physics steps");
+
+    printf("\nMoving the eye back, a bouncy landing: the view 25 deg down, nosed 12 deg down, the suspension rocking it +-6 deg after\n");
+    g_noseDown = -12.0;
+    g_bounce = 6.0;
+    const Whip wr = RideWhip(1.0, -25.0, 0.0, 0.0);
+    g_bounce = 0.0;
+    g_noseDown = 0.0;
+    printf("  100%%: zoomed to %.2f, the tip at most %.2f of the way to the edge; the zoom turned in / out %d times; the head moved %.1f deg in all\n",
+           wr.minZoom, wr.worst, wr.zoomTurns, wr.tiltTravel);
+    Check(wr.worst <= 1.0, "moving back, bouncing: the tip stays on screen");
+    Check(wr.restZoom > 0.999 && wb.restZoom > 0.999, "moving back: riding along with the front in view, the eye stays put");
+    Check(wr.zoomTurns <= 1, "moving back, bouncing: no pumping back and forth (it moves back, holds, comes forward)");
     g_method = 0;
+
+    printf("\nA front flip: a whole turn nose first in 1.3 s in the air (your settings: locks, steadiness, whip lock 30%%, keep 100%% moving back)\n");
+    const Flip fc = RideFlip(true), fg = RideFlip(false);
+    printf("  custom camera: through the flip the view at most %.1f deg off the head's look (%.0f of %.0f frames all on the bike); turning at most %.0f deg/s (the bike %.0f); 0.6 s after landing %.1f deg off the way ridden\n",
+           fc.worstOff, fc.flipFrames, fc.frames, fc.worstSpin, fc.bikeSpin, fc.afterYaw);
+    printf("  game camera:   %.1f deg off (%.0f frames on the bike); turning at most %.0f deg/s; %.1f deg off after\n",
+           fg.worstOff, fg.flipFrames, fg.worstSpin, fg.afterYaw);
+    Check(fc.tracked && fg.tracked, "flip: the bike is tracked all the way round");
+    Check(fc.flipFrames > 40 && fg.flipFrames > 40, "flip: past vertical the view is on the bike");
+    Check(fc.worstOff < 17.0 && fg.worstOff < 17.0, "flip: the view stays where the head looks (no more than the lag setting, 12 deg, and a little)");
+    Check(fc.worstSpin < fc.bikeSpin + 120.0 && fg.worstSpin < fg.bikeSpin + 120.0, "flip: never spun faster than the bike (no swing round)");
+    Check(fc.afterYaw < 3.0 && fg.afterYaw < 3.0, "flip: after landing it looks down the track");
+
+    printf("\nA backflip: the same turn nose up\n");
+    const Flip bc = RideFlip(true, 1.0), bg = RideFlip(false, 1.0);
+    printf("  custom camera: %.1f deg off (%.0f of %.0f frames on the bike); turning at most %.0f deg/s (the bike %.0f); %.1f deg off after\n",
+           bc.worstOff, bc.flipFrames, bc.frames, bc.worstSpin, bc.bikeSpin, bc.afterYaw);
+    printf("  game camera:   %.1f deg off (%.0f frames on the bike); turning at most %.0f deg/s; %.1f deg off after\n",
+           bg.worstOff, bg.flipFrames, bg.worstSpin, bg.afterYaw);
+    Check(bc.flipFrames > 40 && bg.flipFrames > 40, "backflip: past vertical the view is on the bike");
+    Check(bc.worstOff < 17.0 && bg.worstOff < 17.0, "backflip: the view stays where the head looks");
+    // (Nose up, the pitch lock has held the view ~35 deg under the head by the time the flip is sure, and that is
+    // crossed in the 1/8 s the view takes to come onto the head: a steady catch-up, not a snap round.)
+    Check(bc.worstSpin < bc.bikeSpin * 2.0 && bg.worstSpin < bg.bikeSpin * 2.0, "backflip: no snap round (at most twice the bike's turn while it catches up)");
+    Check(bc.afterYaw < 3.0 && bg.afterYaw < 3.0, "backflip: after landing it looks down the track");
+
+    printf("\nWhips laid flat in the air (rolled 88 deg, swung 70): no flip\n");
+    g_noseDown = 40.0;
+    const Whip fu = RideWhip(1.0, -6.0, 70.0, -88.0, false, 0.0, true);
+    g_noseDown = -45.0;
+    const Whip fd = RideWhip(1.0, -6.0, 70.0, -88.0, false, 0.0, true);
+    g_noseDown = 0.0;
+    printf("  nose 40 up: flip at most %.2f; nose 45 down: %.2f\n", fu.maxFlip, fd.maxFlip);
+    Check(fu.maxFlip < 0.02 && fd.maxFlip < 0.02, "whip laid flat: the flip view never comes in");
 
     printf("\n%s\n", g_failures ? "FAILED" : "all passed");
     return g_failures ? 1 : 0;
