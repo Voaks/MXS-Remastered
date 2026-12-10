@@ -3097,8 +3097,11 @@ constexpr char kUntuckVertexApply[] =
     "\t\t\t\t\tmx_pq += (u_bone_r[mx_b] * (mx_q - u_bone_c[mx_b]) + u_bone_t[mx_b]) * mx_aw[mx_j];\n"
     "\t\t\t\t\tmx_pn += (u_bone_r[mx_b] * vattr_normal) * mx_aw[mx_j];\n"
     "\t\t\t\t}\n"
-    "\t\t\t\tsum_v = mix(mx_torsoq, mx_pq / mx_ws, mx_hem);\n"
-    "\t\t\t\tsum_n = mix(sum_n, mx_pn, mx_hem);\n"
+    // (as far as it's out: WORKS LOOSE part way out is carried part way as the pants - at once in full, it
+    // looked all the way out seconds in, the user: "still untucking after a few seconds")
+    "\t\t\t\tfloat mx_carry = mx_hem * min(u_mx_flu.x, 1.0);\n"
+    "\t\t\t\tsum_v = mix(mx_torsoq, mx_pq / mx_ws, mx_carry);\n"
+    "\t\t\t\tsum_n = mix(sum_n, mx_pn, mx_carry);\n"
     "\t\t\t} else {\n"
     "\t\t\t\tsum_v = mx_torsoq;\n"
     "\t\t\t}\n"
@@ -3122,9 +3125,9 @@ constexpr char kFlowVertexApply[] =
     "\t\t\tmx_hid += abs(vattr_bones[mx_i] - u_mx_flb.w) < 0.5 ? vattr_weights[mx_i] : 0.0;\n"
     "\t\tfloat mx_keep = 1.0 - u_mx_flh * clamp(mx_hid, 0.0, 1.0);\n"
     "\t\tmx_keep *= mx_keep;\n"
-    // (untucked: the jersey's piece is loose all the way down to its hem)
+    // (untucked: the jersey's piece is loose all the way down to its hem - as far as it's out)
     "\t\tfloat mx_tor = max(smoothstep(u_mx_flb.x + 0.02 * mx_u, u_mx_flb.x + 0.2 * mx_u, mx_r.y),\n"
-    "\t\t                   mx_inj * step(u_mx_flu.y - 0.01 * mx_u, mx_r.y))\n"
+    "\t\t                   mx_inj * step(u_mx_flu.y - 0.01 * mx_u, mx_r.y) * min(u_mx_flu.x, 1.0))\n"
     "\t\t             * (1.0 - smoothstep(u_mx_flb.y, u_mx_flb.y + 0.08 * mx_u, mx_r.y))\n"
     "\t\t             * (1.0 - smoothstep(0.9 * u_mx_flb.z, 1.1 * u_mx_flb.z, abs(mx_r.x)));\n"
     "\t\tfloat mx_slv = 0.0, mx_st = 0.0;\n"
@@ -3199,7 +3202,7 @@ constexpr char kFlowFragmentApply[] =
 // straight out from it. The user: the jersey "going through the legs".)
 constexpr char kUntuckThighApply[] =
     "\tif (u_mx_flu.x > 0.0 && mx_inj > 0.0 && u_mx_flq.x > 0.0) {\n"
-    "\t\tfloat mx_low = 1.0 - smoothstep(u_mx_flu.y + u_mx_flu.z, u_mx_flu.y + 3.0 * u_mx_flu.z, vattr_position.y);\n"
+    "\t\tfloat mx_low = (1.0 - smoothstep(u_mx_flu.y + u_mx_flu.z, u_mx_flu.y + 3.0 * u_mx_flu.z, vattr_position.y)) * min(u_mx_flu.x, 1.0);\n"
     "\t\tif (mx_low > 0.0) {\n"
     "\t\t\tfor (int mx_s = 0; mx_s < 2; mx_s++) {\n"
     "\t\t\t\thighp vec3 mx_ha = u_bone_t[int((mx_s == 0 ? u_mx_flk.x : u_mx_flk.z) + 0.5)];\n"
@@ -6501,8 +6504,20 @@ BodyFrame& CurrentBodyFrame()
             }
             found = false;
         } else if (jump > 1.0) {
-            Log("bike dirt: your bike found %.2f m from where it was held for 2 s: taken", jump);
+            // (And its biggest part let go: it's someone else's. Kept, it placed the frame back on itself
+            // straight after - the frame taken only ever for this one - and the dirt rode round the track on
+            // a bot's bike for good, 2 s at a time, after a rejoin had it settle on the wrong bike.)
+            Log("bike dirt: your bike found %.2f m from where it was held for 2 s: taken (the part it followed let go)", jump);
+            g_bodyAnchor = BodyAnchor{};
         }
+    }
+    // (A reset - a rejoin, a new race, a respawn - starts the part followed over: your bike is somewhere new.)
+    static int bodyResets = -1;
+    if (bodyResets != gamelog::ResetCount()) {
+        if (bodyResets >= 0 && g_bodyAnchor.have)
+            Log("bike dirt: the game reset: the part your bike was placed from is learnt again");
+        bodyResets = gamelog::ResetCount();
+        g_bodyAnchor = BodyAnchor{};
     }
     if (found)
         f.jumpFrames = 0;
@@ -7865,13 +7880,19 @@ bool JerseyPiece(const DrawCall& draw, const GLfloat leg[4], const GLfloat arm[4
                             // the nearest four alone, it pinched and wobbled where the left thigh, the right and the torso
                             // took turns - the user: "the bottom of the shirt looks weird like the shape". The nearest
                             // four only if none is that close.)
+                            // (Round the waist wider than up and down - 12 cm against 7: at the front's middle, 10 cm under
+                            // the hem, is the seam between the thighs, carried forward and up by both as you sit while the
+                            // band beside it goes by the hips - it pulled the jersey's middle out to a point (the user:
+                            // "this point in the middle of the shirt"). Blended with the hips' fronts either side it
+                            // follows the thighs less; up and down it still follows the pants right under it.)
                             float boneW[kMaxBones] = {};
                             const float sigma = static_cast<float>(0.07 * metre);
+                            const float across = 0.07f / 0.12f;  // (its sideways distances counted at 7/12)
                             float soft = 0.0f;
                             for (size_t k = 0; k < pants.size(); ++k) {
-                                float d2 = 0.0f;
-                                for (int c = 0; c < 3; ++c)
-                                    d2 += (pants[k].p[c] - at[c]) * (pants[k].p[c] - at[c]);
+                                const float dx = (pants[k].p[0] - at[0]) * across, dy = pants[k].p[1] - at[1],
+                                            dz = (pants[k].p[2] - at[2]) * across;
+                                const float d2 = dx * dx + dy * dy + dz * dz;
                                 if (d2 > 9.0f * sigma * sigma)
                                     continue;
                                 const float w = std::exp(-d2 / (2.0f * sigma * sigma));
@@ -8118,10 +8139,13 @@ void SetJerseyFlow(const SkinnedProgram& skin, bool complete, const DrawCall& dr
                     const double target = std::min(1.3, speed / 18.0) * t * t * (3.0 - 2.0 * t);
                     s.speedFactor += (target - s.speedFactor) * (1.0 - std::exp(-dt / 0.3));
                     s.clothTime = std::fmod(s.clothTime + dt * (0.5 + 0.7 * s.speedFactor), 1000.0);
-                    // WORKS LOOSE: the jersey pulled out bit by bit as your body's thrown forward and back - the
-                    // torso's lean along the way you ride, past 12 degrees off its last few seconds' average (a
-                    // whip, a wheelie, a hard landing; not the steady attack position). A rejoin or a new race
-                    // (the game's log: "Resetting") tucks it back in.
+                    // WORKS LOOSE: the jersey pulled out bit by bit as you ride (Config::jerseyLooseMinutes: about
+                    // how long till it's all out) - slowly by itself, faster as your body's thrown forward and back:
+                    // the torso's lean along the way you ride, past 12 degrees off its last few seconds' average (a
+                    // whip, a wheelie, a hard landing; not the steady attack position). Ridden as the user rides
+                    // (those throws averaging ~0.2 of 20 degrees over 12), it takes about the time set; cruising,
+                    // twice that. (By the throws alone, as it was, it came all the way out in 20 s - the user: "way
+                    // too fast".) A rejoin or a new race (the game's log: "Resetting") tucks it back in.
                     UntuckState& ut = g_untuck;
                     if (ut.resets != gamelog::ResetCount()) {
                         ut = UntuckState{};
@@ -8142,8 +8166,8 @@ void SetJerseyFlow(const SkinnedProgram& skin, bool complete, const DrawCall& dr
                             }
                             const double off = std::fabs(pitch - ut.pitchAverage);
                             ut.pitchAverage += (pitch - ut.pitchAverage) * (1.0 - std::exp(-dt / 4.0));
-                            if (off > 12.0)
-                                ut.amount = std::min(1.0, ut.amount + dt * (off - 12.0) / 20.0 * 0.2);
+                            const double thrown = std::min(std::max((off - 12.0) / 20.0, 0.0), 2.0);
+                            ut.amount = std::min(1.0, ut.amount + dt * (0.5 + 2.5 * thrown) / (60.0 * cfg.jerseyLooseMinutes));
                             while (ut.logged < 4 && ut.amount >= 0.25 * (ut.logged + 1)) {
                                 ++ut.logged;
                                 Log("untucked jersey: worked loose to %d%% (leaning %.0f degrees off your usual)", ut.logged * 25, off);
@@ -11076,9 +11100,14 @@ bool EndShaderFrame()
         // tire sound is there.)
         const double slide = onTrack && !snow ? c.dirtSlide : 0.0;
         const double sliding = onGround ? brake::Sliding() : 0.0;
+        // (The wind as you ride: on a track, at your rider's speed - nothing while it isn't seen.)
+        const double wind = onTrack ? c.windSound : 0.0;
+        double riderSpeed = 0.0;
+        if (wind > 0.0 && !postfx::RiderSpeed(riderSpeed))
+            riderSpeed = 0.0;
         thunder::Update(rain && c.lightning > 0.0 ? c.lightningSound : 0.0,
                         rain ? c.rainSound * std::sqrt(c.rainfall) : 0.0, snow ? c.snowSound * storm : 0.0,
-                        snow ? c.snowTires : 0.0, rolling, tiresBright, slide, sliding);
+                        snow ? c.snowTires : 0.0, rolling, tiresBright, slide, sliding, wind, riderSpeed);
     }
 
     // No camera this frame (menu, effect off): don't carry a stale correction into the

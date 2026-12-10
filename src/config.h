@@ -149,6 +149,7 @@ struct Config {
     double modelSharpness = 0.0;          // 0..1 bikes' and riders' textures from a sharper mip (supersampled): crisp from the 3rd person camera
     double jerseyFlow = 0.0;              // 0..1 your rider's jersey billows and flutters in the wind of your speed (the game's model shader)
     int    jerseyUntuck = 0;              // your rider's jersey: 0 tucked in (as the game has it), 1 untucked, 2 works loose as you lean forward and back
+    double jerseyLooseMinutes = 5.0;      // 1..30 WORKS LOOSE: about how many minutes of riding until it's all the way out
     bool   shadowGround     = true;       // detailed shadows: the ground turned away from the sun is shaded (berm faces, slopes)
     double shadowSoftness   = 0.5;        // 0..1 detailed shadows' edges: 0 crisp, 1 soft (and the steps a
                                           // low sun leaves on a berm's face smoothed the most)
@@ -287,6 +288,7 @@ struct Config {
     bool   fadeMenu         = true;       // fade this menu while a graphics setting is being adjusted
     double dirtSlide        = 0.6;        // 0..1 how loud your tires sliding on the dirt sound as you brake
                                           // (0: off; thunder.h, brake::Sliding)
+    double windSound        = 0.5;        // 0..1 how loud the wind is as you ride, louder the faster (0: off; thunder.h)
     double menuOpacity      = 1.0;        // 0.2..1 how solid this menu is (all of it: panel, text, help)
     bool   fullscreenWindow = false;      // windowed mode: the window made borderless, covering its monitor
                                           // (a display choice: not part of the presets or DEFAULTS)

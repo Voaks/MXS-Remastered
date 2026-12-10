@@ -859,6 +859,36 @@ const char* Delete(const std::string& name)
     return nullptr;
 }
 
+// A setup's file opened in Notepad, to change its numbers by hand: the file takes decimals the game's own
+// sliders can't give (LOAD puts the changes on your bike once it's saved).
+const char* Edit(const std::string& name)
+{
+    if (Busy() && g_name == name)
+        return "WAIT A MOMENT: THE GAME IS STILL ON THAT SETUP";
+    if (name.empty() || name.find_first_of("/\\") != std::string::npos || name == "." || name == "..")
+        return "COULDN'T OPEN IT";
+    const std::filesystem::path file = std::filesystem::path(Folder()) / std::filesystem::u8path(name);
+    std::error_code error;
+    if (!std::filesystem::is_regular_file(file, error))
+        return "COULDN'T FIND THAT SETUP'S FILE";
+#ifdef _WIN32
+    std::wstring command = L"notepad.exe \"" + file.wstring() + L"\"";
+    STARTUPINFOW startup{};
+    startup.cb = sizeof startup;
+    PROCESS_INFORMATION process{};
+    if (!CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &startup, &process)) {
+        Log("setups: couldn't open \"%s\" in Notepad (error %lu)", name.c_str(), GetLastError());
+        return "COULDN'T OPEN NOTEPAD";
+    }
+    CloseHandle(process.hThread);
+    CloseHandle(process.hProcess);
+    Log("setups: \"%s\" opened in Notepad", name.c_str());
+    return nullptr;
+#else
+    return "EDITING ISN'T AVAILABLE ON LINUX YET";
+#endif
+}
+
 bool ChangeOwnLines(const std::vector<std::pair<std::string, std::string>>& lines, const std::string& what, double now)
 {
     if (Busy() || g_paste.active || g_lines.active || lines.empty())

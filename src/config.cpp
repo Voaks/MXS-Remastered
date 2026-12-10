@@ -375,6 +375,7 @@ std::vector<TunableValue> Tunables(const Config& c)
         { L"Graphics",  L"BikeSharpness",        c.modelSharpness },
         { L"Graphics",  L"JerseyFlow",           c.jerseyFlow },
         { L"Graphics",  L"JerseyUntuck",         static_cast<double>(c.jerseyUntuck) },
+        { L"Graphics",  L"JerseyLooseMinutes",   c.jerseyLooseMinutes },
         { L"Graphics",  L"ShadowSoftness",       c.shadowSoftness },
         { L"Graphics",  L"Headlight",            c.headlight },
         { L"Graphics",  L"HeadlightBeamDeg",     c.headlightBeamDeg },
@@ -457,6 +458,7 @@ std::vector<TunableValue> Tunables(const Config& c)
         { L"Other",     L"GamerTagPlace",        c.gamerTagPlace ? 1.0 : 0.0 },
         { L"Other",     L"BrakeSqueal",          c.brakeSqueal },
         { L"Other",     L"DirtSlide",            c.dirtSlide },
+        { L"Other",     L"WindSound",            c.windSound },
         { L"Other",     L"DabSticky",            static_cast<double>(c.dabSticky) },
         { L"Other",     L"FadeMenu",             c.fadeMenu ? 1.0 : 0.0 },
         { L"Other",     L"MenuOpacity",          c.menuOpacity },
@@ -649,6 +651,7 @@ void CopyTunables(const Config& from, Config& to)
     to.modelSharpness       = from.modelSharpness;
     to.jerseyFlow           = from.jerseyFlow;
     to.jerseyUntuck         = from.jerseyUntuck;
+    to.jerseyLooseMinutes   = from.jerseyLooseMinutes;
     to.shadowMapSize        = from.shadowMapSize;
     to.headlight            = from.headlight;
     to.headlightBeamDeg     = from.headlightBeamDeg;
@@ -728,6 +731,7 @@ void CopyTunables(const Config& from, Config& to)
     to.gamerTagPlace        = from.gamerTagPlace;
     to.brakeSqueal          = from.brakeSqueal;
     to.dirtSlide            = from.dirtSlide;
+    to.windSound            = from.windSound;
     to.dabSticky            = from.dabSticky;
     to.fadeMenu             = from.fadeMenu;
     to.menuOpacity          = from.menuOpacity;
@@ -1047,6 +1051,7 @@ Config ParseConfig(const Config& base)
     c.modelSharpness   = Clamp(ReadDouble(L"Graphics", L"BikeSharpness", c.modelSharpness), 0.0, 1.0);
     c.jerseyFlow       = Clamp(ReadDouble(L"Graphics", L"JerseyFlow", c.jerseyFlow), 0.0, 1.0);
     c.jerseyUntuck     = Clamp(ReadInt(L"Graphics", L"JerseyUntuck", c.jerseyUntuck), 0, 2);
+    c.jerseyLooseMinutes = Clamp(ReadDouble(L"Graphics", L"JerseyLooseMinutes", c.jerseyLooseMinutes), 1.0, 30.0);
     c.shadowMap        = ReadInt(L"Graphics", L"ShadowMap", c.shadowMap) != 0;
     // Shadow distance in real metres (ShadowDistanceM). The old ShadowDistance was used in the
     // game's own unit, feet, though it said metres: read as that, so it covers what it did.
@@ -1169,6 +1174,7 @@ Config ParseConfig(const Config& base)
     c.seeThroughDepth  = Clamp(static_cast<int>(GetPrivateProfileIntW(L"Debug", L"SeeThroughDepth", 1, g_path)), 0, 2);
     c.brakeSqueal      = Clamp(ReadDouble(L"Other", L"BrakeSqueal", c.brakeSqueal), 0.0, 1.0);
     c.dirtSlide        = Clamp(ReadDouble(L"Other", L"DirtSlide", c.dirtSlide), 0.0, 1.0);
+    c.windSound        = Clamp(ReadDouble(L"Other", L"WindSound", c.windSound), 0.0, 1.0);
     c.dabSticky        = Clamp(ReadInt(L"Other", L"DabSticky", c.dabSticky), 0, 2);
     c.fadeMenu         = ReadInt(L"Other", L"FadeMenu", c.fadeMenu) != 0;
     c.menuOpacity      = Clamp(ReadDouble(L"Other", L"MenuOpacity", c.menuOpacity), 0.2, 1.0);
@@ -1251,6 +1257,7 @@ Config ParseConfig(const Config& base)
     c.dirtColor            = Clamp(c.dirtColor, 0.0, 2.0);
     c.dirtShade            = Clamp(c.dirtShade, 0, 2);
     c.jerseyUntuck         = Clamp(c.jerseyUntuck, 0, 2);
+    c.jerseyLooseMinutes   = Clamp(c.jerseyLooseMinutes, 1.0, 30.0);
     c.keepViewMethod       = Clamp(c.keepViewMethod, 0, 1);
     c.headlight            = Clamp(c.headlight, 0.0, 1.0);
     c.headlightBeamDeg     = Clamp(c.headlightBeamDeg, 5.0, 90.0);

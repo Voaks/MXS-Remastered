@@ -2571,6 +2571,10 @@ const RowDef kRows[] = {
               "LOOSE: it starts tucked and comes out bit by bit as you throw your body forward and back "
               "(whips, wheelies, hard landings), tucked in again on a rejoin or a new race. With Jersey flow "
               "on, the loose hem flaps in the wind. Only your rider."),
+    Slider(kTabExperimental, nullptr,           "Time to work loose", &Config::jerseyLooseMinutes, 1.0, 30.0, 1.0, 1.0, 0, " min").Child()
+        .Help("WORKS LOOSE: about how long you ride before the jersey is all the way out. Riding works it out "
+              "slowly by itself, and throwing your body around - whips, wheelies, hard landings - gets it "
+              "there sooner; just cruising takes up to twice as long."),
     // ======== REPLAY ========
     Toggle(kTabReplay, "GOPRO CAMERAS",    "GoPro cameras",        &Config::replayCameras)
         .Help("In replays and races you watch, with the game's camera in first person: a GoPro on the "
@@ -2767,6 +2771,10 @@ const RowDef kRows[] = {
               "you're moving and slowing down, on the ground. Each slide starts with the dirt's crunch and "
               "goes on as long as you brake, never the same twice; louder the harder you brake. Its "
               "loudness; heard right away. Not in the snow (it has its own tire sound)."),
+    Slider(kTabSounds, "WIND",         "Wind",                      &Config::windSound,        0.0,   1.0,   0.01,   100.0,  0, "%", "Off")
+        .Help("The wind rushing past your helmet as you ride: silent standing still, louder and higher the "
+              "faster you go, all of it by about 108 km/h, in gusts so it never settles into a flat hiss. "
+              "It follows your speed in the air too. Its loudness; heard right away, with any bike."),
 
     // ======== WEATHER ========
     Choice4(kTabWeather, "WEATHER",       "Weather",                   &Config::weather, "NONE", "RAIN", "SNOW", "AUTUMN")
@@ -3607,6 +3615,7 @@ bool WeatherRowHidden(const RowDef& def, const Config& cfg)
     return (rainRow && cfg.weather != kWeatherRain) || (snowRow && cfg.weather != kWeatherSnow) ||
            (autumnRow && cfg.weather != kWeatherAutumn) || ((def.option == &Config::standingsSkin || def.flag == &Config::standingsPages || def.flag == &Config::standingsPopups) && !cfg.standings) ||
            (def.option == &Config::speedoUnits && !cfg.speedometer) ||
+           (def.number == &Config::jerseyLooseMinutes && cfg.jerseyUntuck != 2) ||
            (lightsRow && !cfg.stadiumLights);
 }
 
@@ -5160,13 +5169,13 @@ void BuildPanel(int screenWidth, int screenHeight, const Input& in, double now)
                 if (current)
                     GradientH(boxX, ly, std::round(boxW * 0.6f), rowH, Accent(206, 18, 26, 0.22f), Accent(206, 18, 26, 0.0f));
                 const float ty = ly + std::round((rowH - LineHeight(kFontLabel)) * 0.5f);
-                // (Five buttons from the right: SAVE, LOAD, COPY, RENAME, DELETE.)
-                const float bh = S(32), by = ly + std::round((rowH - bh) * 0.5f), bw = S(86), bgap = S(8);
+                // (Six buttons from the right: SAVE, LOAD, COPY, EDIT, RENAME, DELETE.)
+                const float bh = S(32), by = ly + std::round((rowH - bh) * 0.5f), bw = S(78), bgap = S(8);
                 const auto BX = [&](int k) { return right - (k + 1) * bw - k * bgap; };  // (k: 0 the rightmost)
                 const bool renaming = g_panel.setupRenaming == setup.name;
                 if (renaming) {
                     // Its new name, typed in a box where the name was (Enter or OK keeps it, Esc or CANCEL doesn't).
-                    const float fx = cx - S(8), fw = BX(4) - S(12) - fx, fh = S(34), fy = ly + std::round((rowH - fh) * 0.5f);
+                    const float fx = cx - S(8), fw = BX(5) - S(12) - fx, fh = S(34), fy = ly + std::round((rowH - fh) * 0.5f);
                     RoundedRect(fx - thin, fy - thin, fw + 2 * thin, fh + 2 * thin, S(5) + thin, kAccent);
                     RoundedRect(fx, fy, fw, fh, S(5), Dark(30, 30, 33, 1.0f));
                     const float tx = fx + S(8), tty = fy + std::round((fh - LineHeight(kFontLabel)) * 0.5f);
@@ -5181,7 +5190,7 @@ void BuildPanel(int screenWidth, int screenHeight, const Input& in, double now)
                              ly + std::round((rowH - LineHeight(kFontSmall)) * 0.5f), setup.bike.c_str(), kDim, S(1));
                 }
                 // RENAME (OK while renaming) and DELETE (CANCEL while renaming; clicked twice: SURE?).
-                if (Button(BX(3), by, bw, bh, renaming ? "OK" : "RENAME", renaming, true)) {
+                if (Button(BX(4), by, bw, bh, renaming ? "OK" : "RENAME", renaming, true)) {
                     if (renaming) {
                         FinishSetupRename(true, now);
                     } else {
@@ -5194,7 +5203,7 @@ void BuildPanel(int screenWidth, int screenHeight, const Input& in, double now)
                     }
                 }
                 const bool deleting = !renaming && g_panel.setupDelete == setup.name && now - g_panel.setupDeleteAt < 3.0;
-                if (Button(BX(4), by, bw, bh, renaming ? "CANCEL" : deleting ? "SURE?" : "DELETE", deleting, true)) {
+                if (Button(BX(5), by, bw, bh, renaming ? "CANCEL" : deleting ? "SURE?" : "DELETE", deleting, true)) {
                     if (renaming) {
                         FinishSetupRename(false, now);
                     } else if (deleting) {
@@ -5238,9 +5247,17 @@ void BuildPanel(int screenWidth, int screenHeight, const Input& in, double now)
                         SetStatus("COULD NOT COPY TO THE CLIPBOARD", now);
                     }
                 }
+                // EDIT: its file opened in Notepad, for values the game's sliders can't give (decimals); no console needed.
+                if (Button(BX(3), by, bw, bh, "EDIT", false, true)) {
+                    const char* why = setups::Edit(setup.name);
+                    char text[160];
+                    snprintf(text, sizeof text, "%s", why ? why : ("OPENED " + setup.name + " IN NOTEPAD - SAVE IT THERE, THEN PRESS LOAD").c_str());
+                    SetStatus(text, now);
+                }
                 OfferHelp("LOAD puts this setup on your bike (the game's /readsetup). SAVE writes the setup you're riding with "
                           "over it (the game's /writesetup) - click it twice: the second time it says SURE?. COPY copies it as "
-                          "a code to share: its bike and tuning, never your name, number, gear or controls. RENAME gives it "
+                          "a code to share: its bike and tuning, never your name, number, gear or controls. EDIT opens its file in "
+                          "Notepad, where values can take decimals the game's sliders can't - save it there, then press LOAD. RENAME gives it "
                           "another name (Enter keeps it, Esc doesn't); DELETE removes it - click it twice.",
                           ly, ly + rowH, cx, cw, in.Inside(cx, ly, cw, rowH) && in.Inside(boxX, boxY + notesBarH, boxW, boxH - notesBarH),
                           false);
@@ -5534,7 +5551,7 @@ void BuildPanel(int screenWidth, int screenHeight, const Input& in, double now)
                          cfg.snowWind * 100.0);
         } else if (g_panel.tab == kTabSounds) {
             snprintf(readout, sizeof readout, "ENGINE SOUNDS ARE HEARD FROM THE NEXT TIME THE GAME STARTS   \xB7   "
-                     "THE BRAKE SOUNDS RIGHT AWAY");
+                     "THE BRAKE AND WIND SOUNDS RIGHT AWAY");
         } else if (skinsPage) {
             const char* status = setups::Status();
             const std::string& bike = skins::Bike();

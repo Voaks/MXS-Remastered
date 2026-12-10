@@ -7943,7 +7943,9 @@ void Render(int w, int h)
         {
             // Dirt shade: its colour (from the pictures it was chosen by, sRGB) in linear, luma 1, and how
             // bright it is next to the track's own dirt.
-            static const float kShades[3][4] = { { 0, 0, 0, 0 }, { 100, 56, 38, 0.5f }, { 214, 126, 90, 1.35f } };
+            // (BROWN: was 100,56,38 x0.5 - the user: it should be "a darker rich brown", their photo's dirt 73,55,42
+            // (hue 25, not 17): now that hue, a bit richer, and darker.)
+            static const float kShades[3][4] = { { 0, 0, 0, 0 }, { 70, 47, 31, 0.35f }, { 214, 126, 90, 1.35f } };
             const float* s = kShades[cfg.dirtShade < 0 || cfg.dirtShade > 2 ? 0 : cfg.dirtShade];
             float lin[3] = {};
             for (int k = 0; k < 3; ++k) {
@@ -10764,7 +10766,8 @@ void FrameEnd(bool apply)
     g_seeRedrawn = g_seeCalls = g_seeFlushes = 0;
     g_seeRedrawMs = 0;
     // The dab indicator's rider, when the effects didn't look for it this frame (shaders off).
-    if ((cfg.dabIndicator || cfg.brakeSqueal > 0.0 || cfg.controllerLook || cfg.enabled) && g_frame.haveView && !g_riderThisFrame &&
+    if ((cfg.dabIndicator || cfg.brakeSqueal > 0.0 || cfg.windSound > 0.0 || cfg.controllerLook || cfg.enabled) && g_frame.haveView &&
+        !g_riderThisFrame &&
         LoadGL()) {
         const double now = Seconds();
         const double dt = g_riderTime > 0 ? Clamp(now - g_riderTime, 1.0 / 1000.0, 0.25) : 1.0 / 60.0;

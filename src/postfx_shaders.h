@@ -965,9 +965,12 @@ float KnobPrint(vec2 sa, float soft)
 
 vec3 TreadPrints(vec3 col, vec2 t, float m, vec3 wp, vec3 dwx, vec3 dwy, vec3 n)
 {
-    float floorW = smoothstep(0.15, 0.45, m);
+    // (More defined - the user: "needs to be more defined": the walls were ~3 mm wide, under a pixel a few
+    // metres off, and the prints all but faded by 1 cm a pixel. Now darker in, outlined, walls at least 1.5
+    // pixels wide, crisper edges and cell blends, out to 2-3 cm a pixel.)
+    float floorW = smoothstep(0.1, 0.35, m);
     float px = max(length(dwx), length(dwy)) / u_metre;  // m a pixel
-    float seen = 1.0 - smoothstep(0.007, 0.014, px);
+    float seen = 1.0 - smoothstep(0.014, 0.028, px);
     if (floorW * seen < 0.004)
         return col;
     // How the groove bends, two texels each way.
@@ -988,10 +991,11 @@ vec3 TreadPrints(vec3 col, vec2 t, float m, vec3 wp, vec3 dwx, vec3 dwy, vec3 n)
     // From the middle: its slope over its bend (a groove's section near its middle is a parabola), m.
     float across = clamp(2.0 * dot(g, e) / lam, -4.0, 4.0) * u_markTexel / u_metre;
     vec3 acrossW = u_markUW * e.x + u_markVW * e.y, alongW = u_markVW * e.x - u_markUW * e.y;
-    float soft = max(0.002, 0.75 * px);
+    float soft = max(0.0015, 0.5 * px);
+    float h = max(0.004, 1.5 * px);  // (the walls' width, m)
     float s = u_freq[kPatternTread];
     vec2 q = PatternPos(wp, kPatternTread).xz - 0.5;
-    vec2 f = q - floor(q), wgt = smoothstep(0.3, 0.7, f);
+    vec2 f = q - floor(q), wgt = smoothstep(0.4, 0.6, f);
     float k = 0.0, ks = 0.0, ka = 0.0;
     for (int j = 0; j < 4; ++j) {
         vec2 cell = vec2(float(j - (j / 2) * 2), float(j / 2));
@@ -1002,17 +1006,18 @@ vec3 TreadPrints(vec3 col, vec2 t, float m, vec3 wp, vec3 dwx, vec3 dwy, vec3 n)
         vec2 sa = vec2(dot(local, alongW.xz), across);
         float k0 = KnobPrint(sa, soft);
         k += w * k0;
-        ks += w * (KnobPrint(sa + vec2(0.003, 0.0), soft) - k0);
-        ka += w * (KnobPrint(sa + vec2(0.0, 0.003), soft) - k0);
+        ks += w * (KnobPrint(sa + vec2(h, 0.0), soft) - KnobPrint(sa - vec2(h, 0.0), soft)) * 0.5;
+        ka += w * (KnobPrint(sa + vec2(0.0, h), soft) - KnobPrint(sa - vec2(0.0, h), soft)) * 0.5;
     }
     float amount = floorW * seen * sure;
-    // Pressed 8 mm deep: lit by the sun on their walls, a touch darker in them (packed harder).
-    vec3 tilt = (alongW * ks + acrossW * ka) * (0.008 / 0.003);
+    // Pressed 12 mm deep: lit by the sun on their walls, darker in them (packed harder), their edges outlined.
+    vec3 tilt = (alongW * ks + acrossW * ka) * (0.012 / h);
     vec3 nd = normalize(n + tilt * amount);
     float before = max(dot(n, u_lightWorld), 0.0) * 0.8 + 0.3;
     float after = max(dot(nd, u_lightWorld), 0.0) * 0.8 + 0.3;
-    float shade = clamp(after / before, 0.45, 1.6);
-    return col * mix(1.0, shade * (1.0 - 0.16 * k), amount);
+    float shade = clamp(after / before, 0.35, 1.8);
+    float edge = clamp(length(vec2(ks, ka)) * 2.0, 0.0, 1.0);
+    return col * mix(1.0, shade * (1.0 - 0.32 * k) * (1.0 - 0.22 * edge), amount);
 }
 
 // Ruts your tires dug into the ground: a channel of darker, packed and damp dirt, deepest on

@@ -47,6 +47,10 @@ const std::string& Current();
 const char* Rename(const std::string& from, const std::string& to);
 const char* Delete(const std::string& name);
 
+// A setup's file opened in Notepad, to change its values by hand (decimals the game's sliders can't
+// give); LOAD puts it on your bike once saved. Null if opened, else why not (upper case, for the menu).
+const char* Edit(const std::string& name);
+
 // Setup codes, to share a setup as one line of text ("MXS-REMASTERED-SET-..."): its bike and its tuning
 // (suspension, steering, gearing, brakes, the rider's weight...) - never the rider's own: their name,
 // number, gear and graphics, nor their controls and aids (reversed steering, sticky dab, the assists).

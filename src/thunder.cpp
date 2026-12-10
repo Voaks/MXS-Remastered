@@ -6,7 +6,8 @@
 //   brighter the faster you ride) and the lightning's strikes. A strike: recordings of real ones (lightning_sounds.h - three, cut from
 //   "Thunder Sound Effect No Copyright.mp3" at their cracks), one played for each strike as late as it
 //   was far, a little different each time (pitch; and far off deeper, duller, quieter). Mixed as they
-//   play, a few at once if they overlap, on a thread of its own.
+//   play, a few at once if they overlap, on a thread of its own. And the wind as you ride (made here
+//   from noise, nothing recorded: louder and higher the faster you go, in gusts).
 #include "thunder.h"
 
 #include <windows.h>
@@ -52,6 +53,8 @@ std::atomic<float> g_snowVolume{ 0.0f };  // the snowstorm's (Config::snowSound,
 std::atomic<float> g_tiresVolume{ 0.0f }; // your tires in the snow (Config::snowTires, with how you're rolling)
 std::atomic<float> g_tiresBright{ 0.0f }; // and how bright (0..1: brighter riding faster)
 std::atomic<float> g_slideVolume{ 0.0f }; // your tires sliding on the dirt as you brake (Config::dirtSlide, how hard)
+std::atomic<float> g_windVolume{ 0.0f };  // the wind as you ride (Config::windSound)
+std::atomic<float> g_windSpeed{ 0.0f };   // and how fast you're going (m/s)
 std::atomic<bool>  g_stop{ false };
 std::mutex         g_pendingLock;
 struct Pending { double metres, delay; };
@@ -167,12 +170,76 @@ Loop g_snow{ kSnowLoop, static_cast<int>(sizeof kSnowLoop / sizeof kSnowLoop[0])
 Loop g_tires{ kSnowTiresLoop, static_cast<int>(sizeof kSnowTiresLoop / sizeof kSnowTiresLoop[0]), kSnowTiresRate, 0.0004 };
 
 // Every volume now, as set by Update.
-struct Levels { float strikes, rain, snow, tires, tiresBright, slide; };
+struct Levels { float strikes, rain, snow, tires, tiresBright, slide, wind, windSpeed; };
 Levels Now()
 {
     return Levels{ g_volume.load(), g_rainVolume.load(), g_snowVolume.load(), g_tiresVolume.load(), g_tiresBright.load(),
-                   g_slideVolume.load() };
+                   g_slideVolume.load(), g_windVolume.load(), g_windSpeed.load() };
 }
+
+// ---- The wind as you ride: made from noise, nothing recorded ------------------------------------------
+// What a helmet hears moving through still air: a low rumble (the air tearing round the helmet: the bulk
+// of it), a rush over it that falls away smoothly toward the highs, brighter the faster you go (its corner
+// from 150 Hz standing to ~900 at 30 m/s), and at speed a thin hiss - all of it in gusts, a
+// slow swell every second or so and a quicker buffet on top, stronger the faster you go, so it never
+// settles into a flat hiss. Silent standing still; grows with the square of speed (as the air's push
+// does), all of it by 30 m/s (108 km/h), a little more past that. Your speed is eased in over ~70 ms:
+// the reading steps now and then, and a step would be heard.
+struct Wind {
+    uint32_t rng = 0x9E3779B9u;
+    double level = 0.0, speed = 0.0;              // following the volume and the speed
+    double rumbleA = 0.0, rumble1 = 0.0, rumble2 = 0.0;  // the rumble: two low-pass poles
+    double bodyA = 0.0, bodyB = 0.0, body1 = 0.0, body2 = 0.0;  // the rush: two low-pass poles, a corner and its top
+    double hissA = 0.0, hissLow = 0.0;            // the hiss: what a low-pass leaves out
+    double slow = 0.0, slowTo = 0.0, fast = 0.0, fastTo = 0.0;  // the gusts, and where they're heading
+    int    slowLeft = 0, fastLeft = 0, retune = 0;
+
+    double Noise()  // -1..1
+    {
+        rng ^= rng << 13;
+        rng ^= rng >> 17;
+        rng ^= rng << 5;
+        return (rng & 0xFFFFFF) / 8388608.0 - 1.0;
+    }
+
+    double Sample(double volume, double speedTo)
+    {
+        level += (volume - level) * 0.0002;
+        speed += (speedTo - speed) * 0.0003;
+        const double x = std::fmin(std::fmax(speed / 30.0, 0.0), 1.15);  // 1 at 30 m/s (a little more up to 35)
+        const double loud = x * x * level;
+        if (loud < 1e-6)
+            return 0.0;
+        if (--retune <= 0) {  // (the filters follow your speed: retuned every 32 samples)
+            retune = 32;
+            rumbleA = Pole(70.0 + 6.0 * speed);                                       // 70 Hz .. ~250 at 30 m/s
+            bodyA = Pole(150.0 + 25.0 * speed);                                       // 150 Hz .. ~900 at 30 m/s
+            bodyB = Pole(4.0 * (150.0 + 25.0 * speed));
+            hissA = Pole(4000.0);
+        }
+        // The gusts: a new aim every ~0.6-1.4 s (slow) and ~0.08-0.25 s (fast), followed smoothly.
+        if (--slowLeft <= 0) {
+            slowTo = Noise();
+            slowLeft = static_cast<int>((1.0 + 0.4 * Noise()) * kRate);
+        }
+        if (--fastLeft <= 0) {
+            fastTo = Noise();
+            fastLeft = static_cast<int>((0.165 + 0.085 * Noise()) * kRate);
+        }
+        slow += (slowTo - slow) * 0.00015;  // ~1 Hz
+        fast += (fastTo - fast) * 0.0011;   // ~8 Hz
+        const double gust = 1.0 + (0.3 * slow + 0.15 * fast) * (0.4 + 0.6 * std::fmin(x, 1.0));
+        const double n = Noise();
+        rumble1 += (n - rumble1) * rumbleA;
+        rumble2 += (rumble1 - rumble2) * rumbleA;
+        body1 += (n - body1) * bodyA;
+        body2 += (body1 - body2) * bodyB;
+        hissLow += (n - hissLow) * hissA;
+        const double hiss = (n - hissLow) * 0.024 * x * x;
+        return (rumble2 * 1.2 + body2 * 0.65 + hiss) * loud * gust;
+    }
+};
+Wind g_wind;
 
 // ---- Your tires sliding on the dirt as you brake: the recorded slides (slide_sounds.h) ---------------
 // A slide starts with one of them from its start (the dirt's first crunch as the tire grabs); held,
@@ -296,7 +363,7 @@ void Fill(short* out, int count, const Levels& v)
             if (c.on)
                 s += c.Sample();
         s = s * v.strikes + g_rain.Sample(v.rain) + g_snow.Sample(v.snow) + Brightened(g_tires.Sample(v.tires), v.tiresBright) +
-            SlideSample(v.slide);
+            SlideSample(v.slide) + g_wind.Sample(v.wind, v.windSpeed);
         // Soft-limited: a close strike on top of the rain stays whole, never clipping hard.
         s = Limit(s) * g_focus;
         out[i] = static_cast<short>(s * 32000.0);
@@ -331,7 +398,7 @@ DWORD WINAPI AudioThread(void*)
         headers[i].lpData = reinterpret_cast<LPSTR>(samples[i]);
         headers[i].dwBufferLength = sizeof samples[i];
         waveOutPrepareHeader(device, &headers[i], sizeof headers[i]);
-        Fill(samples[i], kBlock, Levels{ 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f });
+        Fill(samples[i], kBlock, Levels{ 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f });
         waveOutWrite(device, &headers[i], sizeof headers[i]);
     }
     while (!g_stop.load()) {
@@ -445,14 +512,16 @@ void Strike(double metres, double delay)
         g_pending[g_pendingCount++] = Pending{ metres, delay };
 }
 
-void Update(double strikes, double rain, double snow, double tires, double rolling, double bright, double slide, double sliding)
+void Update(double strikes, double rain, double snow, double tires, double rolling, double bright, double slide, double sliding,
+            double wind, double speed)
 {
-    if (strikes <= 0.0 && rain <= 0.0 && snow <= 0.0 && tires <= 0.0 && slide <= 0.0) {
+    if (strikes <= 0.0 && rain <= 0.0 && snow <= 0.0 && tires <= 0.0 && slide <= 0.0 && wind <= 0.0) {
         g_volume = 0.0f;
         g_rainVolume = 0.0f;
         g_snowVolume = 0.0f;
         g_tiresVolume = 0.0f;
         g_slideVolume = 0.0f;
+        g_windVolume = 0.0f;
         if (Running()) {
             StopAudio();
             for (Clap& c : g_playing)
@@ -463,6 +532,7 @@ void Update(double strikes, double rain, double snow, double tires, double rolli
             for (SlideVoice& s : g_slides)
                 s.on = false;
             g_slideLevel = 0.0;
+            g_wind.level = 0.0;
         }
         return;
     }
@@ -473,6 +543,8 @@ void Update(double strikes, double rain, double snow, double tires, double rolli
     g_tiresVolume = static_cast<float>(tires * tires * std::fmin(std::fmax(rolling, 0.0), 1.0));
     g_tiresBright = static_cast<float>(std::fmin(std::fmax(bright, 0.0), 1.0));
     g_slideVolume = static_cast<float>(slide * slide * std::fmin(std::fmax(sliding, 0.0), 1.0));
+    g_windVolume = static_cast<float>(wind * wind);
+    g_windSpeed = static_cast<float>(std::fmin(std::fmax(speed, 0.0), 60.0));
     StartAudio();
 }
 
@@ -482,6 +554,25 @@ void Update(double strikes, double rain, double snow, double tires, double rolli
 void RenderSlideForTest(double slide, short* out, int count)
 {
     Fill(out, count, Levels{ 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, static_cast<float>(slide) });
+}
+
+// For the test: the wind alone at full volume riding at `speed` m/s (once settled), as Fill mixes it.
+void RenderWindForTest(double speed, short* out, int count)
+{
+    Wind w;
+    w.level = 1.0;
+    w.speed = speed;
+    for (int i = 0; i < count; ++i)
+        out[i] = static_cast<short>(Limit(w.Sample(1.0, speed)) * 32000.0);
+}
+
+// For the test: a ride, the wind at full volume following `speeds` (m/s), one for each `block` samples.
+void RenderWindRideForTest(const double* speeds, int blocks, int block, short* out)
+{
+    Wind w;
+    for (int b = 0; b < blocks; ++b)
+        for (int i = 0; i < block; ++i)
+            out[b * block + i] = static_cast<short>(Limit(w.Sample(1.0, speeds[b])) * 32000.0);
 }
 
 // For the test (tests/thunder_test.cpp): one strike `metres` away, rendered without a device.

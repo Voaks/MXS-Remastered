@@ -6,7 +6,8 @@
 //   as it was far (sound's 343 m a second) - a recording of a real strike, a little different each
 //   time, deeper and duller far off. Played through Windows' own audio output (waveOut; ALSA on
 //   Linux), beside the game's sound, as the brake squeal is (brake.h) - nothing of the game's is
-//   changed or read.
+//   changed or read. And the wind as you ride (SOUND tab: Config::windSound), made from noise: louder
+//   and higher the faster you go.
 #pragma once
 
 namespace mxcam {
@@ -22,9 +23,10 @@ void Strike(double metres, double delay);
 // you're riding; bright 0..1: how bright it sounds, brighter riding faster). Starts the audio
 // output when any of them is turned up and stops it when none is. slide: your tires sliding on the
 // dirt under braking (Config::dirtSlide, as the slider sets it: 0..1; 0 off) and sliding (0..1: how hard
-// you're braking into a slide now).
+// you're braking into a slide now). wind: the wind as you ride (Config::windSound, 0..1; 0 off) at `speed`
+// (m/s, your rider's).
 void Update(double strikes, double rain, double snow, double tires, double rolling, double bright, double slide = 0.0,
-            double sliding = 0.0);
+            double sliding = 0.0, double wind = 0.0, double speed = 0.0);
 
 }  // namespace thunder
 }  // namespace mxcam
