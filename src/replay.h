@@ -72,6 +72,18 @@ bool GameCameraAngles(double& yaw, double& pitch);
 bool FreeLook(const double view[16], double yaw, double pitch, double roll, double correction[16], double rotationOnly[16]);
 // The game's own camera rolled about its view (keyframes played with a roll: replayui::KeyframeRoll).
 bool RollView(const double view[16], double roll, double correction[16], double rotationOnly[16]);
+// The replay controls' camera wheel (replayui.h): the 3rd person camera locked behind the rider (1: 3RD PERSON
+// CHASE), left as the game's (0: 3RD PERSON), or as Config::replayThirdLock says (-1). Only for the replay played:
+// the setting itself isn't changed.
+void SetThirdLock(int wanted);
+// The same for the GoPro cameras in the game's first person view (the wheel's GOPRO choices): -1 as the settings
+// say (Config::replayCameras, replayMount), -2 none (the game's own 1ST PERSON), 0-3 on, on that mount (0 the
+// helmet's top, 1 its left, 2 its right, 3 the chest).
+void SetGoPro(int wanted);
+bool GoProOn();   // as chosen, or as the setting says
+int  Mount();
+// Either chosen on the wheel (the frame corrected for them, whatever the settings say).
+bool WheelCamera();
 // The game's 3rd person replay camera up: the middle of the bones of the rider it follows (as ObserveBones
 // has them: u_bone_t's space), where it should be this frame. False with none followed.
 bool FollowedRider(double world[3]);
@@ -91,6 +103,8 @@ bool FilmingWatchedRider();
 // ... from a helmet mount on the game's own first person camera (it sits in the rider's head): the helmet drawn
 // for it is held on that camera too, or it slid about under the lens (it was placed from the torso).
 bool FilmingFromGameEye();
+// ... and that mount's lens from the game's camera, before the smoothing: lens view = out * the game's view.
+bool LensFromGameCamera(double out[16]);
 // The camera is on another rider as the replay cameras know it: the game's first person view of a rider being
 // watched (the GoPro mounts on), or the game's spectator camera while watching or following someone else. Not
 // only "the nearest rider in front of the camera isn't you" (riding close behind someone in 3rd person, that's

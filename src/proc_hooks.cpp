@@ -722,7 +722,7 @@ bool LookOnly(const Config& cfg) { return (!cfg.enabled || StandsDown(cfg)) && c
 // their own setting, the first person mod off).
 bool Correcting(const Config& cfg)
 {
-    return (cfg.enabled && !StandsDown(cfg)) || LookOnly(cfg) || cfg.replayCameras || cfg.replayThirdLock || replayui::TurnsView();
+    return (cfg.enabled && !StandsDown(cfg)) || LookOnly(cfg) || cfg.replayCameras || cfg.replayThirdLock || replayui::TurnsView() || replay::WheelCamera();
 }
 
 // A rotation-only view drawn before the camera is known this frame: if it is the closest yet to
@@ -1730,6 +1730,7 @@ constexpr int    kMinRiderIndices = 5000;  // a rider drawn whole is tens of tho
 std::vector<WatchHelmet> g_watchHelmets;
 constexpr size_t kMaxWatchHelmets = 32;
 constexpr int    kHelmetSamples = 120;  // averaged over (riders look about: the average looks ahead)
+constexpr int    kHelmetLensSamples = 1200;  // the GoPro's own helmet: frames the rider moved in, averaged (then a slow running average)
 struct WatchGroup {
     bool               open = false;
     unsigned           frame = 0;
@@ -1959,41 +1960,45 @@ void DrawWatchedRest(SkinnedProgram& skin, int current)
     // head, and the helmet slid about under the lens (the user: "not locking on to the helmet"). The torso's
     // place under the camera averaged (from the first frames watched: the head looks ahead on average), and
     // the helmet put there each frame - still under the lens, as a helmet mount sees its own helmet.
+    // (Learnt under the game's own camera, not the lens: that's the same for every mount, so switching mounts
+    // keeps it - relearnt each switch, from a paused replay or a moment the head was turned, the helmet sat
+    // crooked (the user). Only frames the rider moved in count, and it keeps averaging over a long while.)
     static double   s_torsoInCamera[16] = {};
+    static double   s_lastSample[16] = {};
     static int      s_cameraSamples = 0;
     static unsigned s_cameraFrame = 0;
     double torso[16];
     std::copy(g_watchGroup.torso, g_watchGroup.torso + 16, torso);
-    // (The lens's own view - the mount, smoothed - not the game's camera: smoothed, it trails the head a moment,
-    // and the helmet swung under it still.)
-    if (replay::FilmingFromGameEye()) {
-        const Config& mc = GetConfig();  // (the mount moved in the menu: learnt anew too)
-        const double mount = mc.replayMount * 1000.0 + mc.helmetHeight + mc.helmetForward * 3.0 + mc.helmetTiltDeg * 7.0 +
-                             mc.sideHeight * 11.0 + mc.sideForward * 13.0 + mc.sideTiltDeg * 17.0 + mc.sideOut * 19.0;
-        static double s_mount = 0.0;
-        if (g_frameNumber - s_cameraFrame > 30 || mount != s_mount)  // (another watch, or another rider: learnt anew)
+    double lensFromGame[16];
+    if (replay::LensFromGameCamera(lensFromGame)) {
+        if (g_frameNumber - s_cameraFrame > 30)  // (another watch: learnt anew)
             s_cameraSamples = 0;
-        s_mount = mount;
         s_cameraFrame = g_frameNumber;
-        double lens[16], rel[16], camera[16];
+        double game[16], sample[16];
         for (int k = 0; k < 16; ++k)
-            lens[k] = skin.usedView[k];
-        WatchMul(lens, g_watchGroup.torso, rel);  // the torso in the lens's frame
-        if (s_cameraSamples == 0)
-            std::fill(s_torsoInCamera, s_torsoInCamera + 16, 0.0);
-        if (s_cameraSamples < kHelmetSamples) {
+            game[k] = skin.rawView[k];
+        WatchMul(game, g_watchGroup.torso, sample);  // the torso under the game's camera (in the rider's head)
+        double moved = 0.0;
+        for (int k = 0; k < 16; ++k)
+            moved = std::fmax(moved, std::fabs(sample[k] - s_lastSample[k]));
+        if (s_cameraSamples == 0 || moved > 1e-5) {  // (paused: the same frame over and over - not counted)
+            std::copy(sample, sample + 16, s_lastSample);
+            s_cameraSamples = s_cameraSamples < kHelmetLensSamples ? s_cameraSamples + 1 : kHelmetLensSamples;
             for (int k = 0; k < 16; ++k)
-                s_torsoInCamera[k] += rel[k];
-            ++s_cameraSamples;
+                s_torsoInCamera[k] += (sample[k] - s_torsoInCamera[k]) / s_cameraSamples;
         }
-        if (WatchInverse(lens, camera)) {
-            double avg[16];
-            for (int k = 0; k < 16; ++k)
-                avg[k] = s_torsoInCamera[k] / s_cameraSamples;
+        // The helmet held under the lens as the mount (unsmoothed) sees it: torso = used view^-1 * lens-from-game * average.
+        double used[16], usedInverse[16];
+        for (int k = 0; k < 16; ++k)
+            used[k] = skin.usedView[k];
+        if (WatchInverse(used, usedInverse)) {
+            double avg[16], inLens[16];
+            std::copy(s_torsoInCamera, s_torsoInCamera + 16, avg);
             Orthonormalize(avg);
             avg[3] = avg[7] = avg[11] = 0;
             avg[15] = 1;
-            WatchMul(camera, avg, torso);
+            WatchMul(lensFromGame, avg, inLens);
+            WatchMul(usedInverse, inLens, torso);
         }
     }
     if (helmet && upload && skin.modelviewLoc >= 0) {

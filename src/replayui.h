@@ -60,8 +60,13 @@ bool Seeking();
 bool KeysUsable(const char*& missing);
 
 // ---- The camera (the game's own) ----
-enum class Camera { Game, Chase, Helmet, Free, Keyframes };
+// (Chosen on the bar's camera wheel: Free - the free camera, Helmet - the game's own 1st person, GoPro* - its 1st
+// person filmed from a GoPro on that mount (replay::SetGoPro), Third - the game's 3rd person, Chase - 3rd person
+// locked behind the rider (replay::SetThirdLock). Game: the game's own view key pressed.)
+enum class Camera { Game, Chase, Helmet, Free, Keyframes, Third, GoProTop, GoProLeft, GoProRight, GoProChest };
 Camera CameraMode();
+const char* CameraName(Camera camera);  // as the bar shows it ("3RD PERSON CHASE")
+void   ToggleFreeCam();   // the free camera, or back to the camera before it
 void   ChangeView();      // the game's own view change (Tab)
 void   PreviousRider();   // the game's prev / next bike keys (if they're keyboard keys)
 void   NextRider();

@@ -153,11 +153,14 @@ struct Helmet {
     Quat   target;                 // the mount's rotation (tilted, levelled), unstabilised
     // Prepared for the next frame.
     Quat   rot;
+    Quat   lensRot;                // rot before the smoothing
     Vec3   eyeOffset;              // the eye minus the replay camera, in its axes
     Vec3   mountInModel;           // the camera's place in the head model's frame
     Quat   cameraInModel;          // and its rotation there, before stabilisation
     // This frame's view, and where the head model is drawn to sit still under it.
     double view[16] = {};
+    double lensFromGame[16] = {};  // the lens (unsmoothed) from the game's camera: lens view = this * game view
+    bool   haveLens = false;
     Vec3   drawPos;
     Quat   drawRot;
 };
@@ -206,11 +209,19 @@ constexpr int kHelmetCamera = 2;  // a helmet or chest mount
 // The camera to show: 0 the game's (the replay cameras off), 1 3rd person (locked behind the rider),
 // 2 helmet (Config::replayMount). Each in its own view of the game's: the 3rd person lock in its
 // 3rd person replay camera, the GoPro mounts in its first person view (watching: FirstWatch).
+int g_thirdLockWanted = -1;  // (SetThirdLock)
+int g_goProWanted = -1;      // (SetGoPro)
+
+bool GoProOnNow() { return g_goProWanted == -1 ? GetConfig().replayCameras : g_goProWanted >= 0; }
+int  MountNow() { return Clamp(g_goProWanted >= 0 ? g_goProWanted : GetConfig().replayMount, 0, 3); }
+
 int Chosen()
 {
     const Config& cfg = GetConfig();
     if (g_first.active)
-        return cfg.replayCameras ? kHelmetCamera : 0;
+        return GoProOnNow() ? kHelmetCamera : 0;
+    if (g_thirdLockWanted >= 0)  // (the replay controls' camera wheel, in a replay the game plays)
+        return g_thirdLockWanted;
     // (The 3rd person lock only on someone else: spectating in a race too, never on your own riding.)
     return cfg.replayThirdLock && g_followingOther ? 1 : 0;
 }
@@ -218,7 +229,7 @@ int Chosen()
 // with a GoPro mount chosen.
 // (Watching - a saved replay, a race you're not in - or in a race of your own with the game's camera on
 // another rider: the GoPro mounts only came on watching, never while you spectated in a race you're in.)
-bool FirstCandidate() { return !g_detect.active && (g_watching || g_followingOther) && GetConfig().replayCameras; }
+bool FirstCandidate() { return !g_detect.active && (g_watching || g_followingOther) && GoProOnNow(); }
 bool OnHead(int camera) { return camera == kHelmetCamera; }
 constexpr int kChestMount   = 3;  // Config::replayMount
 bool SideMount(int mount) { return mount == 1 || mount == 2; }
@@ -347,7 +358,7 @@ int UpdateFirst(double contentTime)
         g_helmet = Helmet{};
         static const char* const kMounts[] = { "the helmet's top", "the helmet's left", "the helmet's right", "the chest" };
         Log("replay: watching in the game's first person view (eyes %.2f half-spans from its camera), filming from %s",
-            bestShare, kMounts[Clamp(GetConfig().replayMount, 0, 3)]);
+            bestShare, kMounts[MountNow()]);
     }
     if (best < 0 || bestShare > kFirstLeave) {
         if ((f.goneTime += dt) >= kFirstGone)
@@ -433,7 +444,7 @@ void PrepareHelmet(Vec3 followed, double dt)
     h.lastCentre = head.centre;
     // The chest mount rides on the torso (it turns with the body, not the head), placed from the
     // middle of the shoulders; the others on the head model.
-    const bool chest = cfg.replayMount == kChestMount;
+    const bool chest = MountNow() == kChestMount;
     const bool onModel = head.model && !chest;
     Quat axes = head.rot;
     Vec3 eye = chest && head.haveShoulders ? head.shoulders : head.eye;
@@ -470,9 +481,9 @@ void PrepareHelmet(Vec3 followed, double dt)
 
     // The mount, on the head's (chest mount: the torso's) axes: above, forward and (side mounts)
     // out to the side of the eyes (chest mount: the middle of the shoulders), angled down by the tilt.
-    const bool side = SideMount(cfg.replayMount);
+    const bool side = SideMount(MountNow());
     const Vec3 local = chest ? Vec3{ 0, cfg.chestHeight, -cfg.chestForward }
-                     : side  ? Vec3{ cfg.replayMount == 1 ? -cfg.sideOut : cfg.sideOut, cfg.sideHeight, -cfg.sideForward }
+                     : side  ? Vec3{ MountNow() == 1 ? -cfg.sideOut : cfg.sideOut, cfg.sideHeight, -cfg.sideForward }
                              : Vec3{ 0, cfg.helmetHeight, -cfg.helmetForward };
     const Vec3 up = Rotate(axes, { 0, 1, 0 }), back = Rotate(axes, { 0, 0, 1 });
     const Vec3 mount = eye + Rotate(axes, local);
@@ -500,6 +511,7 @@ void PrepareHelmet(Vec3 followed, double dt)
         h.rot = nextTarget;
     else
         h.rot = Slerp(h.rot, nextTarget, LowPassAlpha(1.0 / smoothing, dt));
+    h.lensRot = nextTarget;
     h.eyeOffset = nextOffset;
     h.offset = offset;
     h.target = target;
@@ -704,6 +716,8 @@ Mode Update(const double view[16], double contentTime, double correction[16], do
         // The head this camera sits on, rigidly: its model's pose under the (stabilised) camera.
         h.drawRot = Normalize(h.rot * Conjugate(h.cameraInModel));
         h.drawPos = eye - Rotate(h.drawRot, h.mountInModel);
+        double unused[16];
+        h.haveLens = ViewCorrection(view, h.lensRot, eye, h.lensFromGame, unused);
         return g_mode = Mode::Helmet;
     }
     if (camera != 1 || g_chase.ease <= 0)
@@ -742,6 +756,31 @@ bool FreeLook(const double view[16], double yaw, double pitch, double roll, doub
     const double c = std::cos(roll), s = std::sin(roll);
     const Vec3 r = level * c + u0 * s, u = u0 * c - level * s;
     return ViewCorrection(view, QuatFromBasis(r, u, b), pos, correction, rotationOnly);
+}
+
+bool GoProOn() { return GoProOnNow(); }
+int  Mount() { return MountNow(); }
+bool WheelCamera() { return g_thirdLockWanted == 1 || g_goProWanted >= 0; }
+
+void SetGoPro(int wanted)
+{
+    if (wanted != g_goProWanted) {
+        static const char* const kMounts[] = { "the helmet's top", "the helmet's left", "the helmet's right", "the chest" };
+        if (wanted >= 0)
+            Log("replay: the GoPro on %s (the replay controls)", kMounts[Clamp(wanted, 0, 3)]);
+        else
+            Log("replay: the GoPro cameras %s", wanted == -2 ? "off: the game's own 1st person (the replay controls)" : "as the settings say");
+        g_helmet = Helmet{};  // (another mount: found on the head anew)
+    }
+    g_goProWanted = wanted;
+}
+
+void SetThirdLock(int wanted)
+{
+    if (wanted != g_thirdLockWanted)
+        Log("replay: the 3rd person camera %s", wanted == 1 ? "locked behind the rider (the replay controls)"
+                                              : wanted == 0 ? "left as the game's (the replay controls)" : "as the setting says");
+    g_thirdLockWanted = wanted;
 }
 
 bool RollView(const double view[16], double roll, double correction[16], double rotationOnly[16])
@@ -888,6 +927,14 @@ void SetRecordingGrows(bool grows)
 
 bool FilmingWatchedRider() { return g_first.active && g_mode == Mode::Helmet; }
 bool FilmingFromGameEye() { return FilmingWatchedRider() && g_helmet.anchor == 3; }
+
+bool LensFromGameCamera(double out[16])
+{
+    if (!FilmingFromGameEye() || !g_helmet.haveLens)
+        return false;
+    std::copy(g_helmet.lensFromGame, g_helmet.lensFromGame + 16, out);
+    return true;
+}
 bool Spectating() { return g_first.active || (g_detect.active && (g_watching || g_followingOther)); }
 
 bool Collecting() { return g_detect.active || FirstCandidate(); }
@@ -935,7 +982,7 @@ const char* StatusText()
     case 1:
         return g_chase.haveHeading ? "REPLAY - 3RD PERSON CAMERA" : "REPLAY - WAITING FOR THE RIDER TO MOVE";
     case kHelmetCamera:
-        return g_helmet.have ? (GetConfig().replayMount == kChestMount ? "REPLAY - FIRST PERSON (CHEST)" : "REPLAY - FIRST PERSON (HELMET)")
+        return g_helmet.have ? (MountNow() == kChestMount ? "REPLAY - FIRST PERSON (CHEST)" : "REPLAY - FIRST PERSON (HELMET)")
                              : "REPLAY - LOOKING FOR THE RIDER'S HEAD";
     default:
         return g_first.active ? "REPLAY - THE GAME'S FIRST PERSON VIEW" : "REPLAY - GAME CAMERA";

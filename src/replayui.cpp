@@ -1,4 +1,4 @@
-// replayui.cpp - see replayui.h.
+﻿// replayui.cpp - see replayui.h.
 //
 //   Nothing here is the game's but what it's given as a keyboard would give it: its playback keys (its
 //   settings say which: pause, step, rewind, skip), Tab (its view change), and commands typed into its
@@ -92,7 +92,16 @@ double g_jump[2] = { 1.1, 1.0 };  // (the user's game: about a second a press ei
 
 // ---- The camera ----
 Camera              g_camera = Camera::Game;
+Camera              g_lastView = Camera::Third;  // (the free camera's key: back to this)
 std::vector<double> g_keyTimes;
+// Keyframes kept per replay: the game's own file of them (/writekeys) under a name made from the replay's (its file
+// and length: a practice's default.mxdemo is another recording each time), their rolls in the mod's own file
+// (DataFolder\MXS_REMASTERED_keyframes\<name>.txt) - which also says there's a set to read back (/readkeys)
+// when that replay plays again. g_keysTouched: keyframes used at all this time the game runs (if not, nothing to
+// clear when another replay comes up - the game's console left alone).
+std::string g_replayKey;
+bool        g_keysDirty = false, g_keysTouched = false;
+constexpr int kTagLoadKeys = 120;
 // Each keyframe's roll (its time as the game lists it, radians): what the game's camera can't keep. One added
 // takes the roll it was added with (pending till the game lists its time); gone when the game no longer lists it.
 std::vector<std::pair<double, double>> g_keyRolls;
@@ -275,6 +284,13 @@ void Answered(const std::vector<std::string>& lines)
                     break;
                 }
         }
+        // (Changed by the user - added, deleted, cleared: saved for this replay.)
+        if (g_batch.tag != kTagLoadKeys) {
+            for (const std::string& l : g_batch.lines)
+                if (l == "/addkey" || l == "/deletekey" || l == "/clearkeys")
+                    g_keysDirty = true;
+        }
+        g_keysTouched = true;
         g_keyRolls.erase(std::remove_if(g_keyRolls.begin(), g_keyRolls.end(),
                                         [&](const std::pair<double, double>& kr) { return !Listed(g_keyTimes, kr.first); }),
                          g_keyRolls.end());
@@ -722,6 +738,77 @@ void OnFix(const replayfeed::Position& pos)
         g_pauseFails = 0;
 }
 
+// ---- Keyframes per replay ----
+std::string ReplayKey(const replayfeed::Position& pos)
+{
+    std::string base = pos.name;
+    const size_t dot = base.rfind('.');
+    if (dot != std::string::npos && dot > 0)
+        base.erase(dot);
+    for (char& c : base)
+        if (!isalnum(static_cast<unsigned char>(c)))
+            c = '_';
+    if (base.size() > 26)
+        base.erase(26);
+    return "rk_" + base + "_" + std::to_string(static_cast<long long>(std::lround(pos.length)));
+}
+#ifdef _WIN32
+std::wstring KeysFolder() { return std::wstring(paths::DataFolder()) + L"MXS_REMASTERED_keyframes\\"; }
+std::wstring KeysFile(const std::string& key) { return KeysFolder() + std::wstring(key.begin(), key.end()) + L".txt"; }
+#endif
+void LoadReplayKeys()
+{
+#ifdef _WIN32
+    std::vector<std::pair<double, double>> rolls;
+    bool have = false;
+    if (FILE* f = _wfsopen(KeysFile(g_replayKey).c_str(), L"rb", _SH_DENYNO)) {
+        have = true;
+        char line[128];
+        while (fgets(line, sizeof line, f)) {
+            double t = 0, r = 0;
+            if (sscanf_s(line, "%lf %lf", &t, &r) == 2)
+                rolls.push_back({ t, r });
+        }
+        fclose(f);
+    }
+    if (have) {
+        g_keyRolls = rolls;
+        g_keysTouched = true;
+        Queue({ "/clearkeys", "/readkeys " + g_replayKey, "/listkeys" }, "this replay's keyframes", kTagLoadKeys);
+        Log("replayui: this replay's keyframes read back (%s, %zu)", g_replayKey.c_str(), rolls.size());
+    } else if (g_keysTouched) {
+        g_keyRolls.clear();
+        Queue({ "/clearkeys", "/listkeys" }, "the last replay's keyframes put away", kTagLoadKeys);
+    }
+#endif
+}
+void SaveReplayKeys()
+{
+#ifdef _WIN32
+    const std::wstring file = KeysFile(g_replayKey);
+    if (g_keyTimes.empty()) {
+        _wremove(file.c_str());
+        Log("replayui: no keyframes left for %s", g_replayKey.c_str());
+        return;
+    }
+    CreateDirectoryW(KeysFolder().c_str(), nullptr);
+    Queue({ "/writekeys " + g_replayKey }, "the keyframes saved for this replay", kTagLoadKeys);
+    if (FILE* f = _wfsopen(file.c_str(), L"wb", _SH_DENYWR)) {
+        fprintf(f, "# MXS Remastered: the keyframes' rolls for the game's keyframe file %s (time roll, seconds radians)\n",
+                g_replayKey.c_str());
+        for (double t : g_keyTimes) {
+            double roll = 0;
+            for (const auto& kr : g_keyRolls)
+                if (std::fabs(kr.first - t) < 0.005)
+                    roll = kr.second;
+            fprintf(f, "%.4f %.6f\n", t, roll);
+        }
+        fclose(f);
+    }
+    Log("replayui: %zu keyframes saved for %s", g_keyTimes.size(), g_replayKey.c_str());
+#endif
+}
+
 void Reset()
 {
     g_hold = 0;
@@ -733,8 +820,14 @@ void Reset()
     g_speed = 1.0;
     g_owed = g_skipOwed = 0;
     g_camera = Camera::Game;
+    g_lastView = Camera::Third;
+    replay::SetThirdLock(-1);
+    replay::SetGoPro(-1);
     g_keycam = false;
     g_keyTimes.clear();
+    g_keyRolls.clear();
+    g_replayKey.clear();
+    g_keysDirty = false;
     g_queue.clear();
     g_lastFixes = -1;
     g_pauseFails = 0;
@@ -895,6 +988,20 @@ void Frame(void* window, double now)
         g_lastFixes = pos.fixes;
     }
     StepSeek(now, pos);
+    // Keyframes per replay: another replay placed - its own set read back (none: the last one's cleared); a change
+    // saved once the console is free.
+    if (pos.on && !pos.name.empty()) {
+        const std::string key = ReplayKey(pos);
+        if (key != g_replayKey) {
+            g_replayKey = key;
+            if (!g_keysDirty)  // (keyframes made before it was placed: theirs - saved under it, not replaced)
+                LoadReplayKeys();
+        }
+    }
+    if (g_keysDirty && !g_replayKey.empty() && !ConsoleBusy()) {
+        g_keysDirty = false;
+        SaveReplayKeys();
+    }
 
     // Rewind held: the game's rewind key pressed again every quarter second (its own key held down went back
     // in bursts, too fast to follow).
@@ -1122,20 +1229,66 @@ void NextRider()
 }
 bool RiderKeysUsable() { return g_prevOk && g_nextOk; }
 
+const char* CameraName(Camera camera)
+{
+    switch (camera) {
+    case Camera::Free:      return "FREE CAM";
+    case Camera::Helmet:    return "1ST PERSON";
+    case Camera::Third:     return "3RD PERSON";
+    case Camera::Chase:     return "3RD PERSON CHASE";
+    case Camera::GoProTop:   return "GOPRO HELMET TOP";
+    case Camera::GoProLeft:  return "GOPRO HELMET LEFT";
+    case Camera::GoProRight: return "GOPRO HELMET RIGHT";
+    case Camera::GoProChest: return "GOPRO CHEST";
+    case Camera::Keyframes: return "KEYFRAMES";
+    default:                return "THE GAME'S";
+    }
+}
+
+void ToggleFreeCam()
+{
+    SetCamera(g_camera == Camera::Free ? g_lastView : Camera::Free);
+}
+
 void SetCamera(Camera camera)
 {
     switch (camera) {
     case Camera::Free:
         Queue({ "/mode float" }, "the free camera");
         Say("FREE CAMERA - HOLD THE RIGHT MOUSE BUTTON AND DRAG TO AIM");
+        replay::SetThirdLock(-1);
+        replay::SetGoPro(-1);
+        break;
+    case Camera::Third:
+        Queue({ "/mode third" }, "the 3rd person camera");
+        Say("3RD PERSON");
+        replay::SetThirdLock(0);
+        replay::SetGoPro(-1);
+        g_lastView = camera;
         break;
     case Camera::Chase:
-        Queue({ "/mode third" }, "the chase camera");
-        Say("CHASE CAMERA");
+        Queue({ "/mode third" }, "the 3rd person chase camera");
+        Say("3RD PERSON CHASE");
+        replay::SetThirdLock(1);
+        replay::SetGoPro(-1);
+        g_lastView = camera;
         break;
     case Camera::Helmet:
-        Queue({ "/mode first" }, "the helmet camera");
-        Say("HELMET CAMERA");
+        Queue({ "/mode first" }, "the 1st person camera");
+        Say("1ST PERSON");
+        replay::SetThirdLock(-1);
+        replay::SetGoPro(-2);  // (the game's own: no GoPro, whatever the settings say)
+        g_lastView = camera;
+        break;
+    case Camera::GoProTop:
+    case Camera::GoProLeft:
+    case Camera::GoProRight:
+    case Camera::GoProChest:
+        Queue({ "/mode first" }, "the GoPro camera");
+        Say(CameraName(camera));
+        replay::SetThirdLock(-1);
+        replay::SetGoPro(static_cast<int>(camera) - static_cast<int>(Camera::GoProTop));
+        g_lastView = camera;
         break;
     case Camera::Keyframes:
         PlayKeyframes();

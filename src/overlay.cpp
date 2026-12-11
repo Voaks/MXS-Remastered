@@ -2768,7 +2768,7 @@ const RowDef kRows[] = {
               "new one. Esc cancels."),
     KeyRow(kTabKeybinds, nullptr,          "Free camera",               &Config::replayFreeCamKey)
         .Help("In a replay: the game's free (floating) camera - fly it with the game's own free camera "
-              "controls. Click the key, then press the new one. Esc cancels."),
+              "controls; pressed again, back to the camera before it. Click the key, then press the new one. Esc cancels."),
     KeyRow(kTabKeybinds, nullptr,          "Add keyframe",              &Config::replayAddKeyKey)
         .Help("In a replay: a camera keyframe where the free camera is now, at this moment of the replay. "
               "Click the key, then press the new one. Esc cancels."),
@@ -9216,6 +9216,8 @@ struct ReplayKeys {
 ReplayKeys g_replayKeys;
 struct ReplayBar {
     bool   dragTime = false, dragFov = false, dragRoll = false;
+    bool   wheelOpen = false;   // (the camera wheel up: CHANGE CAMERA)
+    double wheelAt = -1;
     double dragAt = 0;
     double previewAt = -1, previewSent = -1;  // (the timeline dragged: the last moment sent, and when)
     int    holdButton = 0;  // (◀◀ / ▶▶ held with the mouse: -1 / 1)
@@ -9260,7 +9262,7 @@ void ReplayHotkeys(double now, bool focus)
     if (Poll(k.faster, cfg.replayFasterKey))
         replayui::Faster();
     if (Poll(k.freeCam, cfg.replayFreeCamKey))
-        replayui::SetCamera(replayui::CameraMode() == replayui::Camera::Free ? replayui::Camera::Chase : replayui::Camera::Free);
+        replayui::ToggleFreeCam();
     if (Poll(k.addKey, cfg.replayAddKeyKey))
         replayui::AddKeyframe();
     if (Poll(k.playKeys, cfg.replayPlayKeysKey))
@@ -9365,7 +9367,7 @@ void ReplayBarFrame(HWND window, double now)
 
     // Shown: wanted, not under the game's menu, and the mouse moved lately (or on it, or busy with it).
     static const bool testBar = GetEnvironmentVariableA("MXCAM_TEST_REPLAY_BAR", nullptr, 0) > 0;  // (tests: always up)
-    const bool busy = bar.dragTime || bar.dragFov || bar.dragRoll || bar.holdButton != 0;
+    const bool busy = bar.dragTime || bar.dragFov || bar.dragRoll || bar.wheelOpen || bar.holdButton != 0;
     const bool wanted = replayui::Shown() && (testBar || !(menuOver && now - bar.hiddenSince >= 0.25));
     const bool awake = testBar || busy || overBar || now - bar.movedAt < 3.0;
     const double dt = bar.alphaAt >= 0 ? Clamp(now - bar.alphaAt, 0.0, 0.1) : 0.0;
@@ -9382,7 +9384,7 @@ void ReplayBarFrame(HWND window, double now)
         }
         if (bar.dragFov)
             replayui::CommitFov();
-        bar.dragTime = bar.dragFov = bar.dragRoll = false;
+        bar.dragTime = bar.dragFov = bar.dragRoll = bar.wheelOpen = false;
         RestoreState(saved);
         return;
     }
@@ -9785,33 +9787,42 @@ void ReplayBarFrame(HWND window, double now)
     }
     const float speedRight = x;
     float camLeft = bx + barW - pad;
+    float changeX = 0, changeY = 0, changeW2 = 0;  // (CHANGE CAMERA: where the wheel opens from)
+    bool wheelToggled = false;
     {
-        // The camera, from the right: CHANGE VIEW (the game's own view key), then the cameras joined, then the
-        // rider before / after (when the game's keys for them are keyboard keys).
+        // The camera, from the right: which it is, CHANGE CAMERA (the wheel to pick another: free cam, 1st person,
+        // 3rd person, 3rd person chase), then the rider before / after (when the game's keys for them are keyboard keys).
         const bool riders = replayui::RiderKeysUsable();
-        const char* const camLabels[] = { "FREE CAM", "CHASE", "HELMET" };
-        const replayui::Camera camModes[] = { replayui::Camera::Free, replayui::Camera::Chase, replayui::Camera::Helmet };
-        float camW[3], camTotal = 0;
-        bool camOn[3];
-        const bool camEnabled[] = { true, true, true };
-        for (int i = 0; i < 3; ++i) {
-            camW[i] = Fit(camLabels[i]);
-            camTotal += camW[i];
-            camOn[i] = replayui::CameraMode() == camModes[i];
-        }
-        const float changeW = Fit("CHANGE VIEW"), riderW = S(36);
-        float total = TextWidth(kFontSmall, "CAMERA", S(2)) + S(10) + changeW + S(6) + camTotal;
+        const char* camName = replayui::CameraName(replayui::CameraMode());
+        const float changeW = Fit("CHANGE CAMERA") + S(18), riderW = S(36);
+        const float nameW = TextWidth(kFontSmall, camName, S(2));
+        float total = TextWidth(kFontSmall, "CAMERA", S(2)) + S(10) + nameW + S(14) + changeW;
         if (riders)
             total += S(18) + TextWidth(kFontSmall, "RIDER", S(2)) + S(10) + 2 * riderW;
         camLeft = bx + barW - pad - total;
         float cx = Label(camLeft, r1, "CAMERA");
-        if (Button(cx, r1, changeW, "CHANGE VIEW", false, true))
-            replayui::SetCamera(replayui::Camera::Game);
-        cx += changeW + S(6);
-        const int hit = Segments(cx, r1, 3, camLabels, camW, camOn, camEnabled);
-        if (hit >= 0)
-            replayui::SetCamera(camModes[hit]);
-        cx += camTotal;
+        Text(kFontSmall, cx, std::round(r1 + (bh - LineHeight(kFontSmall)) * 0.5f), camName, ink, S(2));
+        cx += nameW + S(14);
+        changeX = cx;
+        changeY = r1;
+        changeW2 = changeW;
+        if (Button(cx, r1, changeW, "", bar.wheelOpen, true)) {
+            bar.wheelOpen = !bar.wheelOpen;
+            bar.wheelAt = now;
+            wheelToggled = true;
+        }
+        {
+            // (A small wheel before its word: four quarters.)
+            const float lw = TextWidth(kFontSmall, "CHANGE CAMERA", S(2)), ic = S(6);
+            const float gx = std::round(cx + (changeW - lw - 2 * ic - S(8)) * 0.5f), cy = r1 + bh * 0.5f;
+            const float gap = std::fmax(1.0f, S(1));
+            Rect(gx, cy - ic, ic - gap, ic - gap, iconColor);
+            Rect(gx + ic + gap, cy - ic, ic - gap, ic - gap, iconColor);
+            Rect(gx, cy + gap, ic - gap, ic - gap, iconColor);
+            Rect(gx + ic + gap, cy + gap, ic - gap, ic - gap, iconColor);
+            Text(kFontSmall, gx + 2 * ic + S(8), std::round(r1 + (bh - LineHeight(kFontSmall)) * 0.5f), "CHANGE CAMERA", ink, S(2));
+        }
+        cx += changeW;
         if (riders) {
             cx += S(18);
             cx = Label(cx, r1, "RIDER");
@@ -9973,6 +9984,115 @@ void ReplayBarFrame(HWND window, double now)
             Disc(x + sw * f, sy + S(1), knob + thin * 1.5f, Dark(0, 0, 0, 0.6f));
             Disc(x + sw * f, sy, knob, White(1.0f));
             Text(kFontValue, x + sw + S(14), std::round(r2 + (bh - LineHeight(kFontValue)) * 0.5f), fov, White(1.0f), 0);
+        }
+    }
+
+    // ---- The camera wheel (CHANGE CAMERA): eight slices round the middle of the screen, clockwise from the top -
+    // FREE CAM, 1ST PERSON, the four GoPro mounts (helmet top, left, right, chest), 3RD PERSON, 3RD PERSON CHASE. The
+    // one under the mouse lit, the one in use edged in the menu's colour; a press on one picks it, a press anywhere
+    // else puts the wheel away. ----
+    static const int testWheel = [] {  // (tests: MXCAM_TEST_REPLAY_WHEEL=n - the wheel up, slice n under the mouse)
+        char text[8] = "";
+        return GetEnvironmentVariableA("MXCAM_TEST_REPLAY_WHEEL", text, sizeof text) > 0 ? atoi(text) : -1;
+    }();
+    if (testWheel >= 0 && !real && !bar.wheelOpen) {
+        bar.wheelOpen = true;
+        bar.wheelAt = now - 1.0;
+    }
+    if (bar.wheelOpen && !real && testWheel < 0)
+        bar.wheelOpen = false;
+    if (bar.wheelOpen) {
+        SetReplayHot(0, 0, static_cast<float>(width), static_cast<float>(height));  // (every press to the wheel while it's up)
+        const float t = static_cast<float>(Clamp((now - bar.wheelAt) / 0.16, 0.0, 1.0));
+        const float e = 1.0f - (1.0f - t) * (1.0f - t) * (1.0f - t);  // (eased out: it opens quickly, settles)
+        const float wx = std::round(width * 0.5f), wy = std::round(height * 0.46f);
+        const float grow = 0.86f + 0.14f * e;
+        const float R1 = S(236) * grow, R0 = S(84) * grow, gap = std::fmax(2.0f, S(6)), aa = 1.2f;
+        struct Option { replayui::Camera camera; const char* title; const char* sub; };
+        constexpr int kSlices = 8;
+        const Option options[kSlices] = { { replayui::Camera::Free, "FREE CAM", "FLY AND AIM" },
+                                          { replayui::Camera::Helmet, "1ST PERSON", "GAME" },
+                                          { replayui::Camera::GoProTop, "GOPRO", "HELMET TOP" },
+                                          { replayui::Camera::GoProLeft, "GOPRO", "HELMET LEFT" },
+                                          { replayui::Camera::GoProRight, "GOPRO", "HELMET RIGHT" },
+                                          { replayui::Camera::GoProChest, "GOPRO", "CHEST" },
+                                          { replayui::Camera::Third, "3RD PERSON", "GAME" },
+                                          { replayui::Camera::Chase, "3RD PERSON", "CHASE" } };
+        const float slice = 6.2831853f / kSlices;
+        const auto Centre = [&](int i) { return -1.5707963f + slice * i; };  // (slice i's middle: 0 straight up)
+        // (Each slice set off along its middle so the gaps between them are straight and even: half the gap from
+        // each edge.)
+        const float shift = gap * 0.5f / std::sin(slice * 0.5f);
+        int hover = -1;
+        if (cursor) {
+            const float dx = mx - wx, dy = my - wy, dist = std::sqrt(dx * dx + dy * dy);
+            if (dist >= R0 * 0.7f && dist <= R1 * 1.25f) {
+                const float a = std::atan2(dy, dx) + 1.5707963f;
+                hover = static_cast<int>(std::lround(a / slice)) % kSlices;
+                if (hover < 0)
+                    hover += kSlices;
+            }
+        }
+        if (testWheel >= 0 && !real)
+            hover = testWheel % kSlices;
+        if (pressed && !wheelToggled) {
+            if (hover >= 0)
+                replayui::SetCamera(options[hover].camera);
+            bar.wheelOpen = false;
+        }
+        // A soft shade behind it, so it reads over anything.
+        {
+            const float rr = R1 * 1.6f;
+            Glow(wx - rr, wy - rr, 2 * rr, 2 * rr, GlowSpec{ wx, wy, rr, rr, 0, 0, 0, 0.55f * e });
+        }
+        // (A slice of the ring, r0 to r1, shaded inner to outer, its curved edges feathered.)
+        const auto Slice = [&](int i, float r0, float r1, uint32_t inner, uint32_t outer) {
+            const float c = Centre(i), ox = std::cos(c) * shift, oy = std::sin(c) * shift;
+            const float a0 = c - slice * 0.5f;
+            const int steps = 16;
+            const float uvs = 4.0f / kAtlasSize;
+            const auto P = [&](float a, float r, uint32_t col) { return Vertex{ wx + ox + std::cos(a) * r, wy + oy + std::sin(a) * r, uvs, uvs, col }; };
+            const uint32_t innerClear = Faded(inner, 0.0f), outerClear = Faded(outer, 0.0f);
+            for (int k = 0; k < steps; ++k) {
+                const float a = a0 + slice * k / steps, b = a0 + slice * (k + 1) / steps;
+                const auto Band = [&](float ra, float rb, uint32_t ca, uint32_t cb) {
+                    const Vertex v0 = P(a, ra, ca), v1 = P(b, ra, ca), v2 = P(b, rb, cb), v3 = P(a, rb, cb);
+                    g_batch.insert(g_batch.end(), { v0, v1, v2, v0, v2, v3 });
+                };
+                Band(r0, r1, inner, outer);
+                Band(r1, r1 + aa, outer, outerClear);
+                if (r0 > aa)
+                    Band(r0 - aa, r0, innerClear, inner);
+            }
+        };
+        // (Text set by its capitals, not its line box: the line box's room for the descenders sat the words low -
+        // the top slices' nearer the middle than the bottom ones'. The capitals' middle is a little above the box's.)
+        const auto CapsMid = [](FontId font) { return LineHeight(font) * 0.44f; };
+        const replayui::Camera inUseNow = replayui::CameraMode();
+        for (int i = 0; i < kSlices; ++i) {
+            const bool hot = i == hover, inUse = inUseNow == options[i].camera;
+            const uint32_t inner = hot ? Faded(kAccentDeep, e) : Dark(44, 44, 50, 0.95f * e);
+            const uint32_t outer = hot ? Faded(kAccentHot, e) : Dark(24, 24, 28, 0.95f * e);
+            Slice(i, R0, R1, inner, outer);
+            if (inUse)  // (in use: a band of the menu's colour round its outside)
+                Slice(i, R1 - S(5), R1, Faded(hot ? White(0.9f) : kAccentHot, e), Faded(hot ? White(0.9f) : kAccentHot, e));
+            // Its words: both lines centred on the middle of the slice (halfway out, on its middle line).
+            const float c = Centre(i), mid = (R0 + R1) * 0.5f + shift;
+            const float tcx = wx + std::cos(c) * mid, tcy = wy + std::sin(c) * mid;
+            const float lineGap = S(7);
+            const float titleY = tcy - lineGap * 0.5f - S(6);   // (the title's capitals' middle)
+            const float subY = tcy + lineGap * 0.5f + S(6);     // (the second line's)
+            const float tw1 = TextWidth(kFontValue, options[i].title, 0), tw2 = TextWidth(kFontSmall, options[i].sub, S(1));
+            Text(kFontValue, std::round(tcx - tw1 * 0.5f), std::round(titleY - CapsMid(kFontValue)), options[i].title, White(e), 0);
+            Text(kFontSmall, std::round(tcx - tw2 * 0.5f), std::round(subY - CapsMid(kFontSmall)), options[i].sub,
+                 Faded(hot ? White(0.92f) : groupName, e), S(1));
+        }
+        // The middle: what it's for.
+        Disc(wx, wy, R0 - gap, Dark(14, 14, 17, 0.96f * e));
+        {
+            const char* l1 = "CAMERA";
+            const float w1 = TextWidth(kFontSmall, l1, S(2));
+            Text(kFontSmall, std::round(wx - w1 * 0.5f), std::round(wy - CapsMid(kFontSmall)), l1, Faded(groupName, e), S(2));
         }
     }
 
