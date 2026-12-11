@@ -727,7 +727,7 @@ bool GameCameraAngles(double& yaw, double& pitch)
     return true;
 }
 
-bool FreeLook(const double view[16], double yaw, double pitch, double correction[16], double rotationOnly[16])
+bool FreeLook(const double view[16], double yaw, double pitch, double roll, double correction[16], double rotationOnly[16])
 {
     Vec3 right, up, back, pos;
     if (!Decompose(view, right, up, back, pos))
@@ -735,12 +735,24 @@ bool FreeLook(const double view[16], double yaw, double pitch, double correction
     g_camera = { QuatFromBasis(right, up, back), pos, right, up, back };  // (what the correction is from)
     const Vec3 f = Normalize(Vec3{ std::cos(pitch) * std::sin(yaw), std::sin(pitch), std::cos(pitch) * std::cos(yaw) });
     const Vec3 b = -f;
-    Vec3 r = Cross(WorldUp(), b);
-    if (Length(r) < 1e-6)
-        return false;
-    r = Normalize(r);
-    const Vec3 u = Cross(b, r);
+    // (Its right from the heading alone - level, as the game's: so past straight up its up turns over with it,
+    // upside down, instead of the view spinning round there. Then rolled about the view.)
+    const Vec3 level = Normalize(Vec3{ -std::cos(yaw), 0.0, std::sin(yaw) });
+    const Vec3 u0 = Normalize(Cross(b, level));
+    const double c = std::cos(roll), s = std::sin(roll);
+    const Vec3 r = level * c + u0 * s, u = u0 * c - level * s;
     return ViewCorrection(view, QuatFromBasis(r, u, b), pos, correction, rotationOnly);
+}
+
+bool RollView(const double view[16], double roll, double correction[16], double rotationOnly[16])
+{
+    Vec3 right, up, back, pos;
+    if (!Decompose(view, right, up, back, pos))
+        return false;
+    g_camera = { QuatFromBasis(right, up, back), pos, right, up, back };
+    const double c = std::cos(roll), s = std::sin(roll);
+    const Vec3 r = right * c + up * s, u = up * c - right * s;
+    return ViewCorrection(view, QuatFromBasis(r, u, back), pos, correction, rotationOnly);
 }
 
 void EndFrame(double contentTime, bool captured)

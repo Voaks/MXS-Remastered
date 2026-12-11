@@ -450,6 +450,7 @@ std::vector<TunableValue> Tunables(const Config& c)
         { L"Other",     L"RacingFlags",          c.racingFlags ? 1.0 : 0.0 },
         { L"Other",     L"Standings",            c.standings ? 1.0 : 0.0 },
         { L"Other",     L"StandingsSkin",        static_cast<double>(c.standingsSkin) },
+        { L"Other",     L"StandingsView",        static_cast<double>(c.standingsView) },
         { L"Other",     L"StandingsPages",       c.standingsPages ? 1.0 : 0.0 },
         { L"Other",     L"StandingsPopups",      c.standingsPopups ? 1.0 : 0.0 },
         { L"Other",     L"Speedometer",          c.speedometer ? 1.0 : 0.0 },
@@ -735,6 +736,7 @@ void CopyTunables(const Config& from, Config& to)
     to.racingFlags          = from.racingFlags;
     to.standings            = from.standings;
     to.standingsSkin        = from.standingsSkin;
+    to.standingsView        = from.standingsView;
     to.standingsPages       = from.standingsPages;
     to.standingsPopups      = from.standingsPopups;
     to.speedometer          = from.speedometer;
@@ -1187,6 +1189,7 @@ Config ParseConfig(const Config& base)
     c.racingFlags      = ReadInt(L"Other", L"RacingFlags", c.racingFlags) != 0;
     c.standings        = ReadInt(L"Other", L"Standings", c.standings) != 0;
     c.standingsSkin    = Clamp(ReadInt(L"Other", L"StandingsSkin", c.standingsSkin), 0, 2);
+    c.standingsView    = Clamp(ReadInt(L"Other", L"StandingsView", c.standingsView), 0, 1);
     c.standingsPages   = ReadInt(L"Other", L"StandingsPages", c.standingsPages) != 0;
     c.standingsPopups  = ReadInt(L"Other", L"StandingsPopups", c.standingsPopups) != 0;
     c.speedometer      = ReadInt(L"Other", L"Speedometer", c.speedometer) != 0;

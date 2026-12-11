@@ -284,6 +284,7 @@ struct Config {
     bool   racingFlags      = false;      // a yellow / white / checkered card at the side while a flagger waves one
     bool   standings        = false;  // the top ten of the race (standings.h); where: StandingsPlace
     int    standingsSkin    = 0;      // its look: 0 the default (see-through, no logos), 1 Monster Energy Supercross (broadcasts), 2 Top of the Moto Media
+    int    standingsView    = 0;      // 0 DEFAULT (the top ten; pages), 1 RELATIVE (the riders round you, their gaps to you)
     bool   standingsPages   = false;  // past 10 riders: the next 10 swipe in every 10 s, round to the first again
     bool   standingsPopups  = false;  // a card under the board for the holeshot and each new fastest lap
     bool   speedometer      = false;  // speed, gear and a rev bar (the revs and gear from the game's recording); where: SpeedometerPlace

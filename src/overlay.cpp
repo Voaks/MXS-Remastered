@@ -2678,6 +2678,11 @@ const RowDef kRows[] = {
         .Help("How the standings look. DEFAULT: see-through, no logos - just the riders over the race. MONSTER "
               "SX: the Monster Energy Supercross broadcast's look, with its logo - for streaming races. TOP OF "
               "THE MOTO: black and red, the Top of the Moto Media logo over it."),
+    Choice2(kTabGameplay, nullptr,         "Standings view",            &Config::standingsView, "DEFAULT", "RELATIVE").Child()
+        .Help("DEFAULT: the race's top ten (Standings pages: everyone, 10 at a time), each rider's gap to the leader. "
+              "RELATIVE: the riders round you - up to 3 ahead and 3 behind, by their places in the race - each "
+              "one's gap to you (+ ahead of you, - behind you; laps when a lap or more apart). Spectating or "
+              "watching a replay: round the rider the camera follows."),
     Toggle(kTabGameplay, nullptr,          "Standings pages",           &Config::standingsPages).Child()
         .Help("With more than 10 riders, the standings swipe to the next 10 every 10 seconds (11-20, 21-30, ...), "
               "then back to the first 10 and round again. Off: always the top 10."),
@@ -3219,6 +3224,7 @@ bool g_openReplayKeys = false;      // VIEW CONTROLS clicked on the replay bar: 
 bool g_scrollToReplayKeys = false;  // (and its list is scrolled to them)
 std::atomic<int> g_replayHot[4] = { 0, 0, 0, 0 };  // the replay bar: clicks there go to it, not the game
 std::atomic<bool> g_replayAiming{ false };          // the replay's free camera: the right button aims it, not the game's
+std::atomic<int>  g_replayWheel{ 0 };               // the wheel turned with the right button held there: it rolls it
 extern std::atomic<int> g_timerHot[4];      // (the lap timer's, below)
 extern std::atomic<int> g_standingsHot[4];  // (the standings', below)
 extern std::atomic<int> g_flagsHot[4];      // (the racing flags', below)
@@ -3265,6 +3271,11 @@ LRESULT CALLBACK PanelWindowProc(HWND window, UINT message, WPARAM wParam, LPARA
     if ((message == WM_RBUTTONDOWN || message == WM_RBUTTONUP || message == WM_RBUTTONDBLCLK) &&
         !g_menuOpen.load(std::memory_order_relaxed) && g_replayAiming.load(std::memory_order_relaxed))
         return 0;
+    if (message == WM_MOUSEWHEEL && !g_menuOpen.load(std::memory_order_relaxed) && g_replayAiming.load(std::memory_order_relaxed) &&
+        (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0) {
+        g_replayWheel += GET_WHEEL_DELTA_WPARAM(wParam);
+        return 0;
+    }
     if ((message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK || message == WM_RBUTTONDOWN) &&
         !g_menuOpen.load(std::memory_order_relaxed) && g_replayHot[2].load() > 0) {
         const int x = static_cast<short>(LOWORD(lParam)), y = static_cast<short>(HIWORD(lParam));
@@ -3674,7 +3685,8 @@ bool WeatherRowHidden(const RowDef& def, const Config& cfg)
     if (def.number == &Config::sideOut && cfg.replayMount != 1 && cfg.replayMount != 2)
         return true;
     return (rainRow && cfg.weather != kWeatherRain) || (snowRow && cfg.weather != kWeatherSnow) ||
-           (autumnRow && cfg.weather != kWeatherAutumn) || ((def.option == &Config::standingsSkin || def.flag == &Config::standingsPages || def.flag == &Config::standingsPopups) && !cfg.standings) ||
+           (autumnRow && cfg.weather != kWeatherAutumn) || ((def.option == &Config::standingsSkin || def.option == &Config::standingsView || def.flag == &Config::standingsPages || def.flag == &Config::standingsPopups) && !cfg.standings) ||
+           (def.flag == &Config::standingsPages && cfg.standingsView == 1) ||
            (def.option == &Config::speedoUnits && !cfg.speedometer) ||
            (def.number == &Config::jerseyLooseMinutes && cfg.jerseyUntuck != 2) ||
            (def.option == &Config::jerseyFit && cfg.jerseyUntuck == 0) ||
@@ -7974,15 +7986,19 @@ void StandingsFrame(HWND window, double now)
         board.laps = 8;
         board.clock = 95.0;
         board.phase = standings::kRunning;
-        for (int i = 0; i < 5; ++i) {
+        // ("many" in it: 14 riders, you 9th, the last one a lap down - for the pages and the relative view.)
+        const bool many = testBoard.find("many") != std::string::npos;
+        const int riders = many ? 14 : 5;
+        for (int i = 0; i < riders; ++i) {
             standings::Row r;
-            r.name = kNames[i];
-            r.number = kNumbers[i];
-            r.maker = kMakers[i];
+            r.name = kNames[i % 5];
+            r.number = many && i >= 5 ? std::to_string(200 + i) : kNumbers[i % 5];
+            r.maker = kMakers[i % 5];
             r.slot = i;
             r.gap = i * 1.734;
             r.best = 61.2 + i * 0.4;
-            r.you = i == 2;
+            r.you = i == (many ? 8 : 2);
+            r.lapsDown = many && i == riders - 1 ? 1 : 0;
             board.rows.push_back(r);
         }
         have = true;
@@ -8050,10 +8066,18 @@ void StandingsFrame(HWND window, double now)
     }
     // 10 riders at a time. Standings pages on and more than 10: the next 10 swipe in from the right every
     // 10 s (11-20, 21-30, ...), then the first 10 again, round and round.
-    constexpr int kPerPage = 10;
+    // RELATIVE (Config::standingsView): no pages - the riders round you (the rider watched, watching), up to
+    // kAround ahead and behind; fewer ahead near the front, more behind then (and the other way at the back).
+    constexpr int kPerPage = 10, kAround = 3;
     constexpr double kPageSeconds = 10.0, kSwipeSeconds = 0.45;
     const int total = have ? static_cast<int>(board.rows.size()) : 0;
-    const int pages = GetConfig().standingsPages ? std::max(1, (total + kPerPage - 1) / kPerPage) : 1;
+    const bool relative = GetConfig().standingsView == 1;
+    int youAt = -1;
+    for (int k = 0; k < total && youAt < 0; ++k)
+        if (board.rows[static_cast<size_t>(k)].you)
+            youAt = k;
+    const int perPage = relative ? 2 * kAround + 1 : kPerPage;
+    const int pages = !relative && GetConfig().standingsPages ? std::max(1, (total + kPerPage - 1) / kPerPage) : 1;
     static int page = 0, lastPage = -1;
     static double pageSince = -1.0;
     if (pages <= 1 || pageSince < 0.0 || now < pageSince) {
@@ -8072,8 +8096,8 @@ void StandingsFrame(HWND window, double now)
     const float swipeRaw = static_cast<float>(Clamp((now - pageSince) / kSwipeSeconds, 0.0, 1.0));
     const float swipe = swipeRaw * swipeRaw * (3.0f - 2.0f * swipeRaw);  // (eased)
     const bool swiping = lastPage >= 0 && lastPage != page && lastPage < pages && swipeRaw < 1.0f;
-    const int firstShown = page * kPerPage;
-    const int rows = have ? std::min(total, kPerPage) : 1;
+    const int firstShown = relative ? (youAt < 0 ? 0 : Clamp(youAt - kAround, 0, std::max(0, total - perPage))) : page * kPerPage;
+    const int rows = have ? std::min(total, perPage) : 1;
     const int skin = GetConfig().standingsSkin;
     // (Title bar and column strip; Top of the Moto: its logo over those; the default: its title alone.)
     const float headU = skin == 1 || skin == 2 ? 109.0f : 28.0f;  // (Monster and Top of the Moto: the logo big over the bar and the columns)
@@ -8160,7 +8184,7 @@ void StandingsFrame(HWND window, double now)
     bool anyKnown = false;
     for (bool k : floatKnown)
         anyKnown = anyKnown || k;
-    const int pageRows = have ? std::max(0, std::min(kPerPage, total - firstShown)) : 0;
+    const int pageRows = have ? std::max(0, std::min(perPage, total - firstShown)) : 0;
     for (int i = 0; i < pageRows; ++i) {
         const int s = board.rows[static_cast<size_t>(firstShown + i)].slot;
         if (s < 0 || s >= 256)
@@ -8212,6 +8236,40 @@ void StandingsFrame(HWND window, double now)
         const int s = board.rows[static_cast<size_t>(k)].slot;
         return floating && s >= 0 && s < 256 ? floatAt[s] : static_cast<float>(k - from);
     };
+    // A row's gap. DEFAULT: behind the leader ("-1.734", "-1 LAP"; the leader's none - the broadcast skins say
+    // LEADER). RELATIVE: to you ("+0.912" ahead of you, "-1.734" behind, "+1 LAP" / "-2 LAPS" a lap or more
+    // apart; yours none - the broadcast skins say YOU). Not known yet: none. (Ahead or behind by the order:
+    // the gaps are each rider's at its own last timing gate, a hair off from one another.)
+    const auto GapText = [&](int k, char* out, size_t n, bool broadcast) {
+        out[0] = 0;
+        const standings::Row& r = board.rows[static_cast<size_t>(k)];
+        if (relative && youAt >= 0) {
+            if (k == youAt) {
+                if (broadcast)
+                    snprintf(out, n, "YOU");
+                return;
+            }
+            const standings::Row& me = board.rows[static_cast<size_t>(youAt)];
+            const char sign = k < youAt ? '+' : '-';
+            const int laps = std::abs(r.lapsDown - me.lapsDown);
+            if (laps > 0)
+                snprintf(out, n, "%c%d LAP%s", sign, laps, laps > 1 ? "S" : "");
+            else if (r.gap >= 0 && me.gap >= 0)
+                snprintf(out, n, "%c%.3f", sign, std::fabs(r.gap - me.gap));
+            return;
+        }
+        if (k == 0) {
+            if (broadcast)
+                snprintf(out, n, "LEADER");
+            return;
+        }
+        if (r.lapsDown > 0)
+            snprintf(out, n, "-%d LAP%s", r.lapsDown, r.lapsDown > 1 ? "S" : "");
+        else if (r.gap >= 0)
+            snprintf(out, n, "-%.3f", r.gap);
+    };
+    // (The row whose gap is in the skin's colour: the leader's LEADER, or in RELATIVE your YOU.)
+    const auto Marked = [&](int k) { return relative && youAt >= 0 ? k == youAt : k == 0; };
     // The default skin: see-through - the title, then the riders straight over the race, their text
     // shadowed to read on anything; yours on a yellow band.
     if (skin != 1 && skin != 2) {
@@ -8228,7 +8286,7 @@ void StandingsFrame(HWND window, double now)
         };
         // (FINAL LAP over the title, in its gold.)
         FinalLapSwap(static_cast<float>(now - g_finalLapAt), px, py, std::round(pw * 0.6f), U(28), u, gold, Rgba(160, 112, 40, 1.0f),
-                     [&] { Shadowed(kFontSection, px + U(6), py + U(2), "Standings", white, U(22), 0.2f); },
+                     [&] { Shadowed(kFontSection, px + U(6), py + U(2), relative ? "Relative" : "Standings", white, U(22), 0.2f); },
                      [&] { FinalLapWords(px + U(8), false, py + U(14), U(17), static_cast<float>(now - g_finalLapAt), skin); });
         {
             char status[32];
@@ -8241,7 +8299,7 @@ void StandingsFrame(HWND window, double now)
         if (!have)
             Shadowed(kFontSection, px + U(8), std::round(firstRowY + (rowH - U(12)) * 0.5f), "WAITING FOR THE RACE", Rgba(220, 222, 228, 1.0f), U(12), 0.0f);
         if (have) Paged(firstRowY, rowH * rows, [&](int from, float dx, bool floating) {
-        const int to = std::min(total, from + kPerPage);
+        const int to = std::min(total, from + perPage);
         const float bx = px + dx;
         // (The places stay put.)
         for (int k = from; k < to; ++k) {
@@ -8268,11 +8326,8 @@ void StandingsFrame(HWND window, double now)
                             Rgba(24, 24, 30, 1.0f), ks, 0.15f);
             }
             MakerArrow(tagX + tagW + U(3), tagY, tagH, MakerColour(r.maker));
-            char gap[24] = "";
-            if (i > 0 && r.lapsDown > 0)
-                snprintf(gap, sizeof gap, "-%d LAP%s", r.lapsDown, r.lapsDown > 1 ? "S" : "");
-            else if (i > 0 && r.gap >= 0)  // (not known yet: no gap shown)
-                snprintf(gap, sizeof gap, "-%.3f", r.gap);
+            char gap[24];
+            GapText(i, gap, sizeof gap, false);
             const float gapW = Width(kFontSection, gap, textPx);
             if (gap[0])
                 Shadowed(kFontSection, bx + pw - U(8) - gapW, std::round(mid - textPx * 0.5f), gap, white, textPx, 0.0f);
@@ -8371,7 +8426,7 @@ void StandingsFrame(HWND window, double now)
             Rect(px, stripY + ruleH, pw, stripH - ruleH, barBack);
         const float stripText = std::round(stripY + U(1) + (stripH - smallPx) * 0.5f);
         if (intervalIn > 0.0f)
-            Draw(kFontBoard, px + U(12), stripText, "BEHIND LEADER", White(intervalIn), smallPx);
+            Draw(kFontBoard, px + U(12), stripText, relative ? "GAP TO YOU" : "BEHIND LEADER", White(intervalIn), smallPx);
         // (Its name up in the bar, at the right, as big as LIVE: - the user.)
         if (intervalIn > 0.0f)
             Draw(kFontBoard, px + pw - U(12) - Wide(kFontBoard, "INTERVAL", titlePx), titleTop, "INTERVAL", White(intervalIn), titlePx);
@@ -8391,7 +8446,7 @@ void StandingsFrame(HWND window, double now)
                 Rect(px + U(8), ry, pw - U(16), std::fmax(1.0f, U(1)), divider);
         }
         if (have) Paged(firstRowY, rowH * rows, [&](int from, float dx, bool floating) {
-        const int to = std::min(total, from + kPerPage);
+        const int to = std::min(total, from + perPage);
         const float bx = px + dx;
         for (int k = from; k < to; ++k) {
             const float ry = firstRowY + rowH * (k - from);
@@ -8467,13 +8522,8 @@ void StandingsFrame(HWND window, double now)
             const char* number = r.number.empty() ? "-" : r.number.c_str();
             Draw(kFontBoard, std::round(tagX + strip + (tagW - strip - Wide(kFontBoard, number, numPx)) * 0.5f), std::round(mid - numPx * 0.5f), number,
                  sx ? white : Rgba(10, 10, 10, 1.0f), numPx);
-            char gap[24] = "";
-            if (i > 0 && r.lapsDown > 0)
-                snprintf(gap, sizeof gap, "-%d LAP%s", r.lapsDown, r.lapsDown > 1 ? "S" : "");
-            else if (i > 0 && r.gap >= 0)  // (not known yet: no gap shown)
-                snprintf(gap, sizeof gap, "-%.3f", r.gap);
-            if (i == 0)
-                snprintf(gap, sizeof gap, "LEADER");  // (the leader's: no gap)
+            char gap[24];
+            GapText(i, gap, sizeof gap, true);
             // Or its best lap (1:02.345 / 58.123; none yet: -), crossfaded with the gap.
             char lapBest[24] = "-";
             if (r.best > 0) {
@@ -8486,7 +8536,7 @@ void StandingsFrame(HWND window, double now)
             const float gapW = std::fmax(intervalIn > 0.0f ? Wide(kFontBoard, gap, textPx) : 0.0f, bestIn > 0.0f ? Wide(kFontBoard, lapBest, textPx) : 0.0f);
             if (gap[0] && intervalIn > 0.0f)
                 Draw(kFontBoard, bx + pw - U(10) - Wide(kFontBoard, gap, textPx), std::round(mid - textPx * 0.5f), gap,
-                     i == 0 ? Rgba(hr, hg, hb, intervalIn) : White(intervalIn), textPx);  // (LEADER in the skin's colour for you)
+                     Marked(i) ? Rgba(hr, hg, hb, intervalIn) : White(intervalIn), textPx);  // (LEADER / YOU in the skin's colour for you)
             if (bestIn > 0.0f)
                 Draw(kFontBoard, bx + pw - U(10) - Wide(kFontBoard, lapBest, textPx), std::round(mid - textPx * 0.5f), lapBest, White(bestIn), textPx);
             std::string name = r.name.empty() ? std::string("RIDER") : r.name;
@@ -9165,7 +9215,7 @@ struct ReplayKeys {
 };
 ReplayKeys g_replayKeys;
 struct ReplayBar {
-    bool   dragTime = false, dragFov = false;
+    bool   dragTime = false, dragFov = false, dragRoll = false;
     double dragAt = 0;
     double previewAt = -1, previewSent = -1;  // (the timeline dragged: the last moment sent, and when)
     int    holdButton = 0;  // (◀◀ / ▶▶ held with the mouse: -1 / 1)
@@ -9231,7 +9281,7 @@ void ReplayHotkeys(double now, bool focus)
 void ReplayBarFrame(HWND window, double now)
 {
     ReplayBar& bar = g_replayBar;
-    if (!replayui::Active()) {
+    if (!replayui::BarUp()) {
         SetReplayHot(0, 0, 0, 0);
         g_replayAiming = false;
         if (bar.holdButton != 0 || bar.holdKey != 0)
@@ -9241,7 +9291,9 @@ void ReplayBarFrame(HWND window, double now)
     }
     SubclassWindow(window);  // (the game's own keys followed; clicks on the bar kept from the game)
     const bool focus = GameHasFocus();
-    ReplayHotkeys(now, focus);
+    const bool real = replayui::Active();  // (a replay the game plays: not the test picture - then nothing is taken)
+    if (real)
+        ReplayHotkeys(now, focus);
     // Hidden off the race and with the game's own menu over it (a quarter of a second of either).
     const bool menuOver = !SceneOnScreen() || GameMenuPageShown();
     if (!menuOver)
@@ -9256,9 +9308,9 @@ void ReplayBarFrame(HWND window, double now)
     const bool cursor = focus && GameCursorPos(mx, my) && mx >= 0 && my >= 0 && mx < width && my < height;
     // The free camera aimed: the right button held and the mouse moved (the cursor held where it was pressed).
     const bool freeCam = replayui::CameraMode() == replayui::Camera::Free && !replayui::KeyframesPlaying();
-    g_replayAiming = freeCam;
+    g_replayAiming = freeCam && real;
     {
-        const bool right = focus && freeCam && (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0;
+        const bool right = focus && freeCam && real && (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0;
         if (right && !bar.aiming) {
             const bool onBar = g_replayHot[2].load() > 0 && mx >= g_replayHot[0].load() && my >= g_replayHot[1].load() &&
                                mx < g_replayHot[0].load() + g_replayHot[2].load() && my < g_replayHot[1].load() + g_replayHot[3].load();
@@ -9276,6 +9328,12 @@ void ReplayBarFrame(HWND window, double now)
                     bar.aimAt = p;  // (the pointer can't be held: the next move from here)
             }
         }
+    }
+    {
+        // (The wheel with the right button held: the free camera rolled, 5 deg a notch.)
+        const int wheel = g_replayWheel.exchange(0);
+        if (wheel != 0 && freeCam && real)
+            replayui::Roll(wheel / 120.0 * 0.08726646);
     }
     if (bar.aiming) {  // (aiming isn't the mouse wanting the bar)
         bar.lastMx = mx;
@@ -9307,7 +9365,7 @@ void ReplayBarFrame(HWND window, double now)
 
     // Shown: wanted, not under the game's menu, and the mouse moved lately (or on it, or busy with it).
     static const bool testBar = GetEnvironmentVariableA("MXCAM_TEST_REPLAY_BAR", nullptr, 0) > 0;  // (tests: always up)
-    const bool busy = bar.dragTime || bar.dragFov || bar.holdButton != 0;
+    const bool busy = bar.dragTime || bar.dragFov || bar.dragRoll || bar.holdButton != 0;
     const bool wanted = replayui::Shown() && (testBar || !(menuOver && now - bar.hiddenSince >= 0.25));
     const bool awake = testBar || busy || overBar || now - bar.movedAt < 3.0;
     const double dt = bar.alphaAt >= 0 ? Clamp(now - bar.alphaAt, 0.0, 0.1) : 0.0;
@@ -9324,11 +9382,11 @@ void ReplayBarFrame(HWND window, double now)
         }
         if (bar.dragFov)
             replayui::CommitFov();
-        bar.dragTime = bar.dragFov = false;
+        bar.dragTime = bar.dragFov = bar.dragRoll = false;
         RestoreState(saved);
         return;
     }
-    const bool live = bar.alpha > 0.5f;  // (taking the mouse)
+    const bool live = bar.alpha > 0.5f && real;  // (taking the mouse)
     SetReplayHot(bx, by, live ? barW : 0, barH);
     const bool wasDown = g_replayMouse.down;
     PollKey(g_replayMouse, VK_LBUTTON, false, now);
@@ -9436,7 +9494,7 @@ void ReplayBarFrame(HWND window, double now)
             snprintf(said, sizeof said, "GREEN SCREEN");
             tone = green;
         } else if (freeCam) {
-            snprintf(said, sizeof said, bar.aiming ? "LOOKING AROUND" : "HOLD THE RIGHT MOUSE BUTTON AND DRAG TO LOOK AROUND");
+            snprintf(said, sizeof said, bar.aiming ? "LOOKING AROUND - SCROLL TO ROLL" : "HOLD THE RIGHT MOUSE BUTTON: DRAG TO LOOK AROUND, SCROLL TO ROLL");
             tone = groupName;
         }
         if (said[0]) {
@@ -9464,7 +9522,35 @@ void ReplayBarFrame(HWND window, double now)
     const auto XAtTime = [&](double t) { return tx + tw * static_cast<float>(length > 0 ? Clamp(t / length, 0.0, 1.0) : 0.0); };
     RoundedRect(tx, ty - trackH * 0.5f, tw, trackH, trackH * 0.5f, White(0.11f));
     if (placed && length > 0) {
-        if (pressed && onTrack) {
+        // A keyframe under the mouse (the nearest to it, over its diamond): edged white, in front of the others (and
+        // the knob), its number and time on the tag; pressed: the replay taken to it.
+        int hotKey = -1;
+        double hotKeyAt = 0;
+        {
+            const std::vector<double>& keys = replayui::KeyframeTimes();
+            float nearest = 1e9f;
+            if (live && cursor && !bar.dragTime && std::fabs(my - ty) <= S(12))
+                for (size_t i = 0; i < keys.size(); ++i) {
+                    if (keys[i] < 0 || keys[i] > length)
+                        continue;
+                    const float dist = std::fabs(mx - std::round(XAtTime(keys[i])));
+                    if (dist <= S(10) && dist < nearest) {
+                        nearest = dist;
+                        hotKey = static_cast<int>(i);
+                    }
+                }
+            static const int testHot = [] {  // (tests: MXCAM_TEST_REPLAY_KEYHOVER=n - that one shown hovered)
+                char text[8] = "";
+                return GetEnvironmentVariableA("MXCAM_TEST_REPLAY_KEYHOVER", text, sizeof text) > 0 ? atoi(text) : -1;
+            }();
+            if (testHot >= 0 && !real && testHot < static_cast<int>(keys.size()))
+                hotKey = testHot;
+            if (hotKey >= 0)
+                hotKeyAt = keys[static_cast<size_t>(hotKey)];
+        }
+        if (pressed && hotKey >= 0) {
+            replayui::SeekTo(hotKeyAt);
+        } else if (pressed && onTrack) {
             bar.dragTime = true;
             bar.dragAt = TimeAtX(mx);
         }
@@ -9495,8 +9581,10 @@ void ReplayBarFrame(HWND window, double now)
         if (px > tx)
             Disc(tx + trackH * 0.5f, ty, trackH * 0.5f, kAccentDeep);
         // The keyframes: gold diamonds on the track.
-        for (double k : replayui::KeyframeTimes()) {
-            if (k < 0 || k > length)
+        const std::vector<double>& keyTimes = replayui::KeyframeTimes();
+        for (size_t i = 0; i < keyTimes.size(); ++i) {
+            const double k = keyTimes[i];
+            if (k < 0 || k > length || static_cast<int>(i) == hotKey)
                 continue;
             const float kx = std::round(XAtTime(k)), d = trackHot ? S(7) : S(6);
             Diamond(kx, ty, d + std::fmax(1.0f, S(1.5f)), Dark(8, 8, 10, 1.0f));
@@ -9511,13 +9599,26 @@ void ReplayBarFrame(HWND window, double now)
         Disc(px, ty + S(1), knob + thin * 1.5f, Dark(0, 0, 0, 0.6f));
         Disc(px, ty, knob, White(1.0f));
         Disc(px, ty, std::round(knob * 0.45f), kAccent);
-        // The time under the mouse, on a tag pointing at it.
-        if (trackHot) {
-            char hoverText[16];
-            const double ht = bar.dragTime ? bar.dragAt : TimeAtX(mx);
-            FormatReplayTime(ht, hoverText, sizeof hoverText);
+        // The keyframe under the mouse, last: over everything on the track.
+        const float hotKeyX = hotKey >= 0 ? std::round(XAtTime(hotKeyAt)) : 0.0f;
+        if (hotKey >= 0) {
+            const float d = S(8), edge = std::fmax(2.0f, S(2.5f));
+            Diamond(hotKeyX, ty + S(1), d + edge + thin * 1.5f, Dark(0, 0, 0, 0.6f));
+            Diamond(hotKeyX, ty, d + edge, White(1.0f));
+            Diamond(hotKeyX, ty, d, gold);
+        }
+        // The time under the mouse (or the keyframe's number and time), on a tag pointing at it.
+        if (trackHot || hotKey >= 0) {
+            char hoverText[40];
+            if (hotKey >= 0) {
+                char when[16];
+                FormatReplayTime(hotKeyAt, when, sizeof when);
+                snprintf(hoverText, sizeof hoverText, "KEYFRAME %d  %s", hotKey + 1, when);
+            } else {
+                FormatReplayTime(bar.dragTime ? bar.dragAt : TimeAtX(mx), hoverText, sizeof hoverText);
+            }
             const float hw = std::round(TextWidth(kFontSmall, hoverText, S(1)) + S(16)), hh = std::round(LineHeight(kFontSmall) + S(8));
-            const float hxc = bar.dragTime ? px : Clamp(mx, tx, tx + tw);
+            const float hxc = hotKey >= 0 ? hotKeyX : bar.dragTime ? px : Clamp(mx, tx, tx + tw);
             const float bx2 = std::round(Clamp(hxc - hw * 0.5f, bx + S(4), bx + barW - hw - S(4))), by2 = std::round(ty - S(18) - hh);
             const uint32_t tagColor = Dark(40, 40, 46, 0.97f);
             RoundedRect(bx2 - thin, by2 - thin, hw + 2 * thin, hh + 2 * thin, S(5) + thin, White(0.14f));
@@ -9682,6 +9783,8 @@ void ReplayBarFrame(HWND window, double now)
              speed, sp != 1.0 ? kAccentHot : White(1.0f), 0);
         x += sb + spw + sb;
     }
+    const float speedRight = x;
+    float camLeft = bx + barW - pad;
     {
         // The camera, from the right: CHANGE VIEW (the game's own view key), then the cameras joined, then the
         // rider before / after (when the game's keys for them are keyboard keys).
@@ -9700,7 +9803,8 @@ void ReplayBarFrame(HWND window, double now)
         float total = TextWidth(kFontSmall, "CAMERA", S(2)) + S(10) + changeW + S(6) + camTotal;
         if (riders)
             total += S(18) + TextWidth(kFontSmall, "RIDER", S(2)) + S(10) + 2 * riderW;
-        float cx = Label(bx + barW - pad - total, r1, "CAMERA");
+        camLeft = bx + barW - pad - total;
+        float cx = Label(camLeft, r1, "CAMERA");
         if (Button(cx, r1, changeW, "CHANGE VIEW", false, true))
             replayui::SetCamera(replayui::Camera::Game);
         cx += changeW + S(6);
@@ -9723,6 +9827,51 @@ void ReplayBarFrame(HWND window, double now)
             Chevron(cx + riderW * 0.5f, cy, cs, 0, cwid, iconColor);
             Chevron(cx + riderW * 1.5f, cy, cs, 1, cwid, iconColor);
         }
+    }
+
+    // In the free camera, between the speed and the camera: ROLL  ----|--o--  25° (-180 to 180, level in the
+    // middle; near level snaps level; its value clicked: level again).
+    if (freeCam) {
+        float lx = speedRight + S(18);
+        Divider(lx, r1);
+        lx = Label(lx + S(18), r1, "ROLL");
+        const float valueW = TextWidth(kFontValue, "-180\xB0", 0) + S(8);
+        const float sw = std::fmin(S(170), camLeft - S(24) - lx - valueW - S(12));
+        if (sw > S(50)) {
+            const float sy = r1 + bh * 0.5f, th = S(5);
+            const bool hot = live && Inside(lx - S(6), r1, sw + S(12), bh);
+            if (pressed && hot)
+                bar.dragRoll = true;
+            if (bar.dragRoll && cursor) {
+                double deg = (Clamp((mx - lx) / sw, 0.0f, 1.0f) * 2.0 - 1.0) * 180.0;
+                if (std::fabs(deg) < 4.0)
+                    deg = 0.0;
+                replayui::SetRoll(deg * 0.017453293);
+            }
+            if (bar.dragRoll && (released || !down))
+                bar.dragRoll = false;
+            const double deg = replayui::RollNow() * 57.29578;
+            const float f = static_cast<float>(Clamp(deg / 360.0 + 0.5, 0.0, 1.0));
+            const float mid = lx + sw * 0.5f, kx = lx + sw * f;
+            RoundedRect(lx, sy - th * 0.5f, sw, th, th * 0.5f, White(0.11f));
+            if (std::fabs(kx - mid) > 1.0f)
+                ShadedQuad(std::fmin(mid, kx), sy - th * 0.5f, std::fmax(mid, kx), sy + th * 0.5f, kAccentDeep, kAccentHot, kAccentHot, kAccentDeep);
+            Rect(std::round(mid - thin * 0.5f), sy - S(7), thin, S(14), White(0.35f));  // (level)
+            const float knob = (hot || bar.dragRoll) ? S(9) : S(7);
+            if (hot || bar.dragRoll)
+                Disc(kx, sy, knob * 1.6f, Faded(kAccent, 0.16f));
+            Disc(kx, sy + S(1), knob + thin * 1.5f, Dark(0, 0, 0, 0.6f));
+            Disc(kx, sy, knob, White(1.0f));
+            char rollText[16];
+            snprintf(rollText, sizeof rollText, "%d\xB0", static_cast<int>(std::lround(deg)));
+            const float vx = lx + sw + S(14), vw = TextWidth(kFontValue, rollText, 0);
+            const bool valueHot = live && std::lround(deg) != 0 && Inside(vx - S(4), r1, vw + S(8), bh);
+            if (valueHot && pressed)
+                replayui::SetRoll(0.0);
+            Text(kFontValue, vx, std::round(r1 + (bh - LineHeight(kFontValue)) * 0.5f), rollText, valueHot ? kAccentHot : White(1.0f), 0);
+        }
+    } else {
+        bar.dragRoll = false;
     }
 
     // Row 2: keyframes; the field of view; green screen, view controls, hide.

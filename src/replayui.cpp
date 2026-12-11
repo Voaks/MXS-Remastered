@@ -93,6 +93,14 @@ double g_jump[2] = { 1.1, 1.0 };  // (the user's game: about a second a press ei
 // ---- The camera ----
 Camera              g_camera = Camera::Game;
 std::vector<double> g_keyTimes;
+// Each keyframe's roll (its time as the game lists it, radians): what the game's camera can't keep. One added
+// takes the roll it was added with (pending till the game lists its time); gone when the game no longer lists it.
+std::vector<std::pair<double, double>> g_keyRolls;
+double g_pendingRoll = 0;
+bool   g_rollPending = false;
+// The keyframes' roll is set by the replay's time: a clock of its own, run smoothly (the feed's time jumps a little
+// at each fix - the roll hitched with it), drawn gently toward the feed's; -1: not running.
+double g_rollClock = -1;
 bool                g_keycam = false;
 double              g_fov = 85.0;
 double              g_fovSent = -1;
@@ -216,6 +224,7 @@ void Queue(std::vector<std::string> lines, const char* what, int tag = 0)
 // What the game answered: its keyframes' times (if listed), and what it said for the bar.
 void Answered(const std::vector<std::string>& lines)
 {
+    const std::vector<double> before = g_keyTimes;
     if (g_batch.lists)
         g_keyTimes.clear();
     std::string said;
@@ -243,6 +252,33 @@ void Answered(const std::vector<std::string>& lines)
             said = upper;
     }
     std::sort(g_keyTimes.begin(), g_keyTimes.end());
+    if (g_batch.lists) {
+        // The keyframes' rolls: one just added takes its roll (the time the game listed that wasn't there before);
+        // those the game no longer lists go.
+        const auto Listed = [](const std::vector<double>& in, double t) {
+            for (double k : in)
+                if (std::fabs(k - t) < 0.005)
+                    return true;
+            return false;
+        };
+        const bool added = std::find(g_batch.lines.begin(), g_batch.lines.end(), "/addkey") != g_batch.lines.end();
+        if (added && g_rollPending) {
+            g_rollPending = false;
+            for (double t : g_keyTimes)
+                if (!Listed(before, t)) {
+                    for (auto& kr : g_keyRolls)
+                        if (std::fabs(kr.first - t) < 0.005)
+                            kr.first = -1e9;  // (an old one at that time: replaced)
+                    g_keyRolls.push_back({ t, g_pendingRoll });
+                    if (std::fabs(g_pendingRoll) > 1e-4)
+                        Log("replayui: keyframe at %.2f s rolled %.1f deg", t, g_pendingRoll * 57.29578);
+                    break;
+                }
+        }
+        g_keyRolls.erase(std::remove_if(g_keyRolls.begin(), g_keyRolls.end(),
+                                        [&](const std::pair<double, double>& kr) { return !Listed(g_keyTimes, kr.first); }),
+                         g_keyRolls.end());
+    }
     if (g_batch.lists && said.empty())
         said = g_keyTimes.empty() ? "NO KEYFRAMES" : std::to_string(g_keyTimes.size()) + (g_keyTimes.size() == 1 ? " KEYFRAME" : " KEYFRAMES");
     if (!said.empty())
@@ -252,7 +288,7 @@ void Answered(const std::vector<std::string>& lines)
 void StepConsole(double now)
 {
     ++g_frame;
-    if (!g_window)
+    if (!g_window || !g_active)  // (the console typed into only in a replay the game plays)
         return;
     const bool nextFrame = g_frame > g_stepFrame;
     const auto Took = [&]() { g_stepAt = now; g_stepFrame = g_frame; };
@@ -320,7 +356,8 @@ void StepConsole(double now)
     }
 }
 
-bool CanPress() { return g_window && g_step == Step::Idle && !g_userConsole; }
+// (Only in a replay the game really plays: never with only the test picture up - MXCAM_TEST_REPLAY_BAR.)
+bool CanPress() { return g_active && g_window && g_step == Step::Idle && !g_userConsole; }
 
 void ReadKeys(double now)
 {
@@ -353,6 +390,8 @@ void ReadKeys(double now)
 
 void Tap(const setups::GameKey& key)
 {
+    if (!g_active)  // (the game's playback keys only ever sent in a replay it plays)
+        return;
     setups::PostKey(g_window, key, 0);
 }
 
@@ -363,8 +402,10 @@ void Tap(const setups::GameKey& key)
 // where) is learnt the first time: three aims tried (the view held where it is meanwhile: none of it seen).
 constexpr double kPi = 3.14159265358979323846;
 bool   g_look = false;
-double g_lookYaw = 0, g_lookPitch = 0;   // wanted (radians: heading, elevation)
+double g_lookYaw = 0, g_lookPitch = 0;   // wanted (radians: heading, elevation - any, past straight up and down)
+double g_lookRoll = 0;                   // wanted roll (radians, about the view's own axis)
 double g_viewYaw = 0, g_viewPitch = 0;   // shown (eased toward it)
+double g_viewRoll = 0;
 double g_lookMovedAt = -1e9, g_calAt = 0;
 bool   g_lookSent = false, g_lookAdd = false, g_lookTold = false;
 int    g_cal = 0;                        // 0 not learnt, 1-3 its tries going, 4 learnt, -1 /camangle didn't turn it
@@ -379,6 +420,22 @@ double Wrap(double a)
     while (a < -kPi)
         a += 2 * kPi;
     return a;
+}
+
+// The aim as the game's camera can take it (/camangle: a heading, an elevation within +-90 deg) and the roll left
+// over: over the top is the same view turned round, rolled half a turn.
+void GameAim(double yaw, double pitch, double roll, double& gy, double& gp, double& gr)
+{
+    pitch = Wrap(pitch);
+    if (std::cos(pitch) < 0) {
+        gy = Wrap(yaw + kPi);
+        gp = (pitch > 0 ? kPi : -kPi) - pitch;
+        gr = Wrap(roll + kPi);
+    } else {
+        gy = Wrap(yaw);
+        gp = pitch;
+        gr = Wrap(roll);
+    }
 }
 
 std::string AimLine(double yaw, double pitch)
@@ -408,8 +465,12 @@ void StepLook(double now, double dt)
     }
     const double k = 1.0 - std::exp(-dt / 0.09);  // (eased: a camera operator's hand, not the mouse's)
     g_viewYaw = Wrap(g_viewYaw + Wrap(g_lookYaw - g_viewYaw) * k);
-    g_viewPitch += (g_lookPitch - g_viewPitch) * k;
-    const bool settled = std::fabs(Wrap(g_lookYaw - g_viewYaw)) < 0.002 && std::fabs(g_lookPitch - g_viewPitch) < 0.002;
+    g_viewPitch = Wrap(g_viewPitch + Wrap(g_lookPitch - g_viewPitch) * k);
+    g_viewRoll = Wrap(g_viewRoll + Wrap(g_lookRoll - g_viewRoll) * k);
+    const bool settled = std::fabs(Wrap(g_lookYaw - g_viewYaw)) < 0.002 && std::fabs(Wrap(g_lookPitch - g_viewPitch)) < 0.002 &&
+                         std::fabs(Wrap(g_lookRoll - g_viewRoll)) < 0.002;
+    double gy = 0, gp = 0, gr = 0;  // (the game's share of the aim, and the roll the mod keeps)
+    GameAim(g_lookYaw, g_lookPitch, g_lookRoll, gy, gp, gr);
     const bool still = settled && now - g_lookMovedAt > 0.4;
     double h = 0, e = 0;
     // Learning /camangle.
@@ -465,24 +526,26 @@ void StepLook(double now, double dt)
     }
     // The aim given the game once still (and before a keyframe: with it).
     if (g_cal == 4 && !g_lookSent && (g_lookAdd || still)) {
-        std::vector<std::string> lines{ AimLine(g_lookYaw, g_lookPitch) };
+        std::vector<std::string> lines{ AimLine(gy, gp) };
         if (g_lookAdd) {
             lines.push_back("/addkey");
             lines.push_back("/listkeys");
             g_lookAdd = false;
         }
         Queue(lines, "the free camera's aim", kTagAim);
+        g_answeredTag = 0;  // (an earlier aim's answer isn't this one's: the view let go before the game had it)
         g_lookSent = true;
         g_lookTold = false;
         return;
     }
-    // The game took it: its own camera shows it now - the mod's turn let go.
+    // The game took it: its own camera shows it now - the mod's turn let go (not while rolled: the game's camera
+    // can't roll - the mod keeps turning the view by that).
     if (g_lookSent && g_answeredTag == kTagAim && g_frame - g_answeredFrame >= 3 && still && replay::GameCameraAngles(h, e)) {
-        const double off = std::max(std::fabs(Wrap(h - g_lookYaw)), std::fabs(e - g_lookPitch));
-        if (off < 0.004) {
+        const double off = std::max(std::fabs(Wrap(h - gy)), std::fabs(e - gp));
+        if (off < 0.004 && std::fabs(gr) < 0.002) {
             g_look = false;
             g_answeredTag = 0;
-        } else if (!g_lookTold) {
+        } else if (off >= 0.004 && !g_lookTold) {
             g_lookTold = true;
             Log("replayui: the game's camera is %.2f deg off the aim given it: the view stays turned by the mod", off * 180 / kPi);
         }
@@ -684,7 +747,8 @@ std::vector<unsigned> g_keyDowns;
 
 void HandleKeyDown(unsigned vk);
 
-// (For tests: MXCAM_TEST_REPLAY_BAR - the controls up as if a replay played, 1:23.4 into 5:40, three keyframes;
+// (For tests: MXCAM_TEST_REPLAY_BAR - the bar drawn as if a replay played, 1:23.4 into 5:40, three keyframes - a
+// picture only: Active() stays false, so no key or console command is sent and no click is taken;
 // MXCAM_TEST_REPLAY_GREEN - green screen on.)
 bool TestBar()
 {
@@ -695,15 +759,33 @@ bool TestBar()
     return false;
 #endif
 }
+// (MXCAM_TEST_REPLAY_BAR=free:<deg>: the picture in the free camera, rolled that much - drawn only.)
+bool TestFree(double& rollDeg)
+{
+#ifdef _WIN32
+    static const double roll = [] {
+        char text[32] = "";
+        GetEnvironmentVariableA("MXCAM_TEST_REPLAY_BAR", text, sizeof text);
+        return strncmp(text, "free", 4) == 0 ? (text[4] == ':' ? atof(text + 5) : 0.0) : 1e9;
+    }();
+    rollDeg = roll;
+    return roll < 1e8 && !g_active;
+#else
+    (void)rollDeg;
+    return false;
+#endif
+}
 
 bool Active()
 {
 #ifdef _WIN32
-    return g_active || TestBar();
+    return g_active;
 #else
     return false;
 #endif
 }
+
+bool BarUp() { return g_active || TestBar(); }
 
 void Frame(void* window, double now)
 {
@@ -723,14 +805,19 @@ void Frame(void* window, double now)
         g_seenFixes = placed.fixes;
         g_fixSeenAt = now;
     }
-    // Up: its playback latched, or the feed placing a saved replay by its riders lately. Then kept up till the game
-    // records again, a track loads or the game resets (gamelog), or the feed lets the replay go (its riders not the
-    // ones drawn for 20 s) - not only while its riders are seen: in the free camera, with no rider in view, the
-    // controls went after a few seconds (the user's test).
-    const bool fresh = gamertags::WatchingSavedReplay() && fed && now - g_fixSeenAt < 5.0 && !gamelog::RecordingGrows();
+    // Up: only once the feed places a saved replay by its riders - the riders drawn where that file has them, at
+    // least once, lately - and the game isn't recording. A live race (spectated or ridden) never follows a saved
+    // file, so the controls can't come up in one. (The game's playback latch - its replay camera soon after a
+    // reset - isn't enough alone: with the game's Record Demo off the recording never grows, and the replay
+    // camera on joining a live race looked like a replay starting.) Then kept up till the game records again, a
+    // track loads or the game resets (gamelog), or the feed lets the replay go (its riders not the ones drawn for
+    // 20 s) - not only while its riders are seen: in the free camera, with no rider in view, the controls went
+    // after a few seconds (the user's test).
+    const bool fresh = gamertags::WatchingSavedReplay() && fed && placed.fixes > 0 && now - g_fixSeenAt < 5.0 &&
+                       !gamelog::RecordingGrows();
     const bool kept = g_active && fed && !gamelog::RecordingGrows() && gamelog::ResetCount() == g_activeResets;
-    const bool playing = cfg.replayControls && (replay::PlayingDemo() || fresh || kept);
-    // (A moment's grace: a rewind of the game's resets its playback's latch for a frame or two.)
+    const bool playing = cfg.replayControls && (fresh || kept);
+    // (A moment's grace: a rewind of the game's can drop the feed's fix for a moment.)
     if (playing) {
         if (g_activeSince < 0)
             g_activeSince = now;
@@ -767,8 +854,31 @@ void Frame(void* window, double now)
         for (unsigned vk : downs)
             HandleKeyDown(vk);
     }
-    if (!active)
+    if (!active) {
+        g_rollClock = -1;
         return;
+    }
+    // (The keyframes' roll clock: on at the replay's rate - none while paused - pulled toward the feed's time over
+    // about a second, so a fix's small jump is spread out; a seek's big one taken at once.)
+    if (g_keycam) {
+        replayfeed::Position at;
+        const bool fed = replayfeed::Now(at) && at.on;
+        if (g_rollClock < 0) {
+            if (fed)
+                g_rollClock = at.at;
+        } else {
+            g_rollClock += dt * (g_userPaused ? 0.0 : fed ? at.rate : 1.0);
+            if (fed) {
+                const double err = at.at - g_rollClock;
+                if (std::fabs(err) > 0.75)
+                    g_rollClock = at.at;
+                else
+                    g_rollClock += err * (1.0 - std::exp(-dt / 0.8));
+            }
+        }
+    } else {
+        g_rollClock = -1;
+    }
     ReadKeys(now);
     if (g_userConsole && now - g_userConsoleAt > 60.0)
         g_userConsole = false;
@@ -985,7 +1095,11 @@ bool KeysUsable(const char*& missing)
     return missing == nullptr;
 }
 
-Camera CameraMode() { return g_camera; }
+Camera CameraMode()
+{
+    double roll = 0;
+    return TestFree(roll) ? Camera::Free : g_camera;
+}
 void ChangeView()
 {
     if (!CanPress())
@@ -1035,6 +1149,13 @@ void SetCamera(Camera camera)
 
 void AddKeyframe()
 {
+    // (Its roll kept by the mod: what the game's camera can't take.)
+    {
+        double gy = 0, gp = 0, gr = 0;
+        GameAim(g_lookYaw, g_lookPitch, g_lookRoll, gy, gp, gr);
+        g_pendingRoll = g_look && g_camera == Camera::Free ? gr : 0.0;
+        g_rollPending = true;
+    }
     // (The view turned by the mod: the game given that aim first, the keyframe with it.)
     if (g_look && g_camera == Camera::Free && g_cal != -1) {
         g_lookAdd = true;
@@ -1073,7 +1194,7 @@ bool KeyframesPlaying() { return g_keycam; }
 const std::vector<double>& KeyframeTimes()
 {
     if (TestBar() && g_keyTimes.empty())
-        g_keyTimes = { 30.0, 95.0, 140.0 };
+        g_keyTimes = { 30.0, 95.0, 97.5, 140.0 };  // (two close together: overlapping diamonds)
     return g_keyTimes;
 }
 
@@ -1118,32 +1239,133 @@ void CommitFov()
     Queue({ line }, "the field of view");
 }
 
-void Look(double dx, double dy)
+namespace {
+// The free look taken up (from where the game's camera points, not rolled); false: not in the free camera.
+bool StartLook()
 {
     if (!Active() || g_camera != Camera::Free || g_keycam)
-        return;
+        return false;
     if (!g_look) {
         double h = 0, e = 0;
         if (!replay::GameCameraAngles(h, e))
-            return;
+            return false;
         g_look = true;
         g_lookYaw = g_viewYaw = h;
         g_lookPitch = g_viewPitch = e;
+        g_lookRoll = g_viewRoll = 0;
     }
-    constexpr double kPerPixel = 0.0022;  // radians (about 0.13 deg)
-    g_lookYaw = Wrap(g_lookYaw - dx * kPerPixel);  // (right: the heading falls)
-    g_lookPitch = std::min(1.5, std::max(-1.5, g_lookPitch - dy * kPerPixel));
+    return true;
+}
+void Moved()
+{
     g_lookMovedAt = g_now;
     g_lookSent = false;
 }
+}  // namespace
+
+void Look(double dx, double dy)
+{
+    if (!StartLook())
+        return;
+    constexpr double kPerPixel = 0.0022;  // radians (about 0.13 deg)
+    // As the mouse goes on the screen, rolled or upside down: the move taken into the unrolled view (along its
+    // level right, along its up), then the heading turned (the other way upside down: the view's right is the
+    // heading's left then) and the elevation tilted - on past straight up or down, over the top.
+    const double c = std::cos(g_lookRoll), s = std::sin(g_lookRoll);
+    const double alongRight = dx * c + dy * s, alongUp = dx * s - dy * c;
+    const double way = std::cos(g_lookPitch) < 0 ? -1.0 : 1.0;
+    g_lookYaw = Wrap(g_lookYaw - way * alongRight * kPerPixel);
+    g_lookPitch = Wrap(g_lookPitch + alongUp * kPerPixel);
+    Moved();
+}
+void Roll(double radians)
+{
+    if (!StartLook())
+        return;
+    g_lookRoll = Wrap(g_lookRoll + radians);
+    Moved();
+}
+void SetRoll(double radians)
+{
+    if (!StartLook())
+        return;
+    g_lookRoll = Wrap(radians);
+    Moved();
+}
+double RollNow()
+{
+    double test = 0;
+    if (TestFree(test))
+        return Wrap(test * kPi / 180.0);
+    return g_look ? Wrap(g_lookRoll) : 0.0;
+}
 bool FreeLookOn() { return g_look && Active() && g_camera == Camera::Free; }
-bool FreeLookAngles(double& yaw, double& pitch)
+bool FreeLookAngles(double& yaw, double& pitch, double& roll)
 {
     if (!FreeLookOn())
         return false;
     yaw = g_viewYaw;
     pitch = g_viewPitch;
+    roll = g_viewRoll;
     return true;
+}
+bool KeyframeRoll(double& roll)
+{
+    if (!g_keycam || !Active() || g_keyRolls.empty() || g_keyTimes.empty())
+        return false;
+    bool any = false;
+    for (const auto& kr : g_keyRolls)
+        any = any || std::fabs(kr.second) > 1e-4;
+    if (!any)
+        return false;
+    if (g_rollClock < 0)
+        return false;
+    // Each keyframe's roll (none kept: level), unwrapped from one to the next (the short way round), then a smooth
+    // curve through them by the replay's time; held before the first and after the last.
+    const size_t n = g_keyTimes.size();
+    std::vector<double> r(n, 0.0);
+    for (size_t i = 0; i < n; ++i) {
+        for (const auto& kr : g_keyRolls)
+            if (std::fabs(kr.first - g_keyTimes[i]) < 0.005)
+                r[i] = kr.second;
+        if (i > 0)
+            r[i] = r[i - 1] + Wrap(r[i] - r[i - 1]);
+    }
+    // (A Hermite curve by time: each keyframe's rate of roll from its neighbours' rolls over their time apart - the
+    // keyframes unevenly spaced, a curve by their count turned faster or slower at each one, a kink; none at the
+    // first and last (eased in and out), nor where the roll turns back (no overshoot past a keyframe's roll).)
+    const double t = g_rollClock;
+    const std::vector<double>& k = g_keyTimes;
+    const auto Rate = [&](size_t i) {
+        if (i == 0 || i + 1 >= n)
+            return 0.0;
+        const double a = r[i] - r[i - 1], b = r[i + 1] - r[i];
+        if (a * b <= 0)
+            return 0.0;
+        return (r[i + 1] - r[i - 1]) / std::max(1e-6, k[i + 1] - k[i - 1]);
+    };
+    double value;
+    if (n == 1 || t <= k.front()) {
+        value = r.front();
+    } else if (t >= k.back()) {
+        value = r.back();
+    } else {
+        size_t i = 0;
+        while (i + 2 < n && t >= k[i + 1])
+            ++i;
+        const double span = std::max(1e-6, k[i + 1] - k[i]);
+        const double u = std::min(1.0, std::max(0.0, (t - k[i]) / span));
+        const double u2 = u * u, u3 = u2 * u;
+        value = (2 * u3 - 3 * u2 + 1) * r[i] + (u3 - 2 * u2 + u) * span * Rate(i) + (-2 * u3 + 3 * u2) * r[i + 1] +
+                (u3 - u2) * span * Rate(i + 1);
+    }
+    roll = Wrap(value);
+    return std::fabs(roll) > 1e-4;
+}
+bool TurnsView()
+{
+    double roll = 0;
+    return FreeLookOn() || KeyframeRoll(roll);
 }
 
 bool GreenScreen() { return g_green; }

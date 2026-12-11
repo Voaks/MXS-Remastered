@@ -21,8 +21,11 @@ namespace replayui {
 // Once a frame, from the overlay (the game's thread, the menu open or not): the game's keys pressed along,
 // the console's commands typed, a seek or slow motion carried on.
 void Frame(void* window, double now);
-// The controls are up: the setting on (Config::replayControls) and the game playing a replay.
+// The controls are up: the setting on (Config::replayControls) and the game playing a replay. Nothing is sent to
+// the game (keys, console) unless this is true.
 bool Active();
+// The bar drawn: Active(), or the test picture (MXCAM_TEST_REPLAY_BAR - drawn only, never sends or takes input).
+bool BarUp();
 // A replay looked for (the controls up, or the game's replay camera seen while it isn't recording): the riders
 // drawn and the recordings read for it (the feed's thread on).
 bool Looking();
@@ -68,10 +71,21 @@ void   SetCamera(Camera camera);
 // now deleted, all cleared, played (the game's keycam - wind back to see it from the start).
 // The free camera aimed with the mouse (its right button held, dragged: pixels): the view turned by the mod at
 // once, smoothly; the game given the aim (/camangle) once it's still - keyframes take it. Only in the free camera.
+// All the way round: over the top (upside down) and rolled (Roll: the wheel with the right button held, the bar's
+// ROLL slider). The game's camera takes a heading and an elevation within +-90 deg only: the rest - the roll, and
+// half a turn of it over the top - the mod keeps turning the view by, and keeps with each keyframe added.
 void Look(double dx, double dy);
+void Roll(double radians);       // by this much (+: the picture turns clockwise)
+void SetRoll(double radians);
+double RollNow();                // the free look's roll (radians, -pi..pi; 0 not turned)
 bool FreeLookOn();
-// For the camera (proc_hooks.cpp, each frame): the heading and elevation to show (radians; replay::FreeLook).
-bool FreeLookAngles(double& yaw, double& pitch);
+// For the camera (proc_hooks.cpp, each frame): the heading, elevation and roll to show (radians; replay::FreeLook).
+bool FreeLookAngles(double& yaw, double& pitch, double& roll);
+// Keyframes played: the roll at this moment of the replay, eased from keyframe to keyframe (radians; false: none -
+// none of them rolled).
+bool KeyframeRoll(double& roll);
+// The view turned by the replay controls this frame (the free look or a keyframe's roll).
+bool TurnsView();
 void AddKeyframe();
 void DeleteKeyframe();
 void ClearKeyframes();

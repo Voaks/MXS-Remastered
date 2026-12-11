@@ -722,7 +722,7 @@ bool LookOnly(const Config& cfg) { return (!cfg.enabled || StandsDown(cfg)) && c
 // their own setting, the first person mod off).
 bool Correcting(const Config& cfg)
 {
-    return (cfg.enabled && !StandsDown(cfg)) || LookOnly(cfg) || cfg.replayCameras || cfg.replayThirdLock || replayui::FreeLookOn();
+    return (cfg.enabled && !StandsDown(cfg)) || LookOnly(cfg) || cfg.replayCameras || cfg.replayThirdLock || replayui::TurnsView();
 }
 
 // A rotation-only view drawn before the camera is known this frame: if it is the closest yet to
@@ -732,7 +732,7 @@ void ConsiderSkyRotation(const double view[16])
 {
     if (g_camera.capturedThisFrame || !g_camera.haveCorrection)
         return;
-    const bool replay = replay::Corrects(replay::Current()) || replayui::FreeLookOn();
+    const bool replay = replay::Corrects(replay::Current()) || replayui::TurnsView();
     const bool lookOnly = !replay && LookOnly(GetConfig());
     const double angle = replay ? replay::AngleToCameraDeg(view)
                        : lookOnly ? camera::LookOnlyAngleToLastDeg(view) : camera::AngleToLastCameraDeg(view);
@@ -842,16 +842,26 @@ const GLfloat* CorrectModelview(GLuint program, GLint location, GLsizei count, G
         replay::SetFollowingOther(testWatching || postfx::FollowingOtherRider());
         if (cfg.replayCameras || cfg.replayThirdLock || cfg.enabled || cfg.replayControls)
             replayMode = replay::Update(view, camera::ContentTime(), g_camera.correction, g_camera.rotationOnly);
-        double lookYaw = 0, lookPitch = 0;
-        if (replayui::FreeLookAngles(lookYaw, lookPitch)) {
+        double lookYaw = 0, lookPitch = 0, lookRoll = 0, keyRoll = 0;
+        if (replayui::FreeLookAngles(lookYaw, lookPitch, lookRoll)) {
             // The replay's free camera aimed with the mouse (replayui): the view turned to that aim.
-            g_camera.haveCorrection = replay::FreeLook(view, lookYaw, lookPitch, g_camera.correction, g_camera.rotationOnly);
+            g_camera.haveCorrection = replay::FreeLook(view, lookYaw, lookPitch, lookRoll, g_camera.correction, g_camera.rotationOnly);
             if (g_camera.haveCorrection) {
                 NoteCorrectedCamera(view);
                 g_ground.awayDeg = LookAwayDeg(view);
                 g_terrain.lookingAway = g_ground.awayDeg > kLookAwayFillDeg;
             }
-            DumpCall("^ CAMERA  replay free look: heading %.1f, elevation %.1f deg", lookYaw * 57.29578, lookPitch * 57.29578);
+            DumpCall("^ CAMERA  replay free look: heading %.1f, elevation %.1f, roll %.1f deg", lookYaw * 57.29578, lookPitch * 57.29578,
+                     lookRoll * 57.29578);
+        } else if (replayui::KeyframeRoll(keyRoll)) {
+            // Keyframes played: the game's camera on its path, rolled as the keyframes were (it can't roll itself).
+            g_camera.haveCorrection = replay::RollView(view, keyRoll, g_camera.correction, g_camera.rotationOnly);
+            if (g_camera.haveCorrection) {
+                NoteCorrectedCamera(view);
+                g_ground.awayDeg = LookAwayDeg(view);
+                g_terrain.lookingAway = g_ground.awayDeg > kLookAwayFillDeg;
+            }
+            DumpCall("^ CAMERA  replay keyframes rolled %.1f deg", keyRoll * 57.29578);
         } else if (replayMode != replay::Mode::Off) {
             // A replay: the helmet cam and the bike tracker sit it out.
             if (replayBefore == replay::Mode::Off)
