@@ -3267,12 +3267,17 @@ uniform sampler2D u_depth;
 uniform sampler2D u_prev;
 uniform float u_rate;      // 0..1 how far to move this frame (1: jump)
 uniform float u_manual;    // m, 0 = auto
+uniform float u_subject;   // auto in third person: how far your rider is (0: not known - the middle of the screen)
 
 void main()
 {
     float focus;
     if (u_manual > 0.0) {
         focus = u_manual;
+    } else if (u_subject > 0.0) {
+        // (on your rider, as a photographer keeps the rider sharp: the chase camera's distance changes smoothly,
+        // so it's followed straight away - eased, the rider went soft every time the camera swung in or out)
+        focus = u_subject;
     } else {
         float sum = 0.0;
         for (int y = -2; y <= 2; ++y) {
@@ -3290,46 +3295,96 @@ void main()
 }
 )GLSL";
 
-// ---- Depth of field: bokeh gather at half resolution (rgb, circle of confusion) ------------
-constexpr const char* kDof = R"GLSL(
+// ---- Depth of field: the picture at half resolution, averaged (rgb, signed circle of confusion) ----
+// (The gather picked single pixels out of the full picture: a crowd, a banner's letters - detail finer than its
+// taps - came out as speckle, the user: "super fuzzy looking and not clean". Each pixel here is the average of
+// the 4 x 4 full pixels round it, so what the gather takes is already smooth.)
+constexpr const char* kDofDown = R"GLSL(
 uniform sampler2D u_src;
 uniform sampler2D u_depth;
 uniform sampler2D u_focus;
 uniform float u_strength;
 uniform float u_maxBlur;    // half-resolution pixels
-uniform float u_radScale;
-uniform vec2  u_halfTexel;
-
-float Coc(float z, float focus) { return clamp(abs(1.0 - focus / z) * u_strength * u_maxBlur, 0.0, u_maxBlur); }
+uniform float u_zone;       // how far either side of the focus is still sharp (a share of the focus distance)
+uniform vec2  u_srcTexel;   // a full resolution pixel
 
 void main()
 {
+    vec3 color = vec3(0.0);
+    for (int j = 0; j < 2; ++j)
+        for (int i = 0; i < 2; ++i)
+            color += Finite(textureLod(u_src, v_uv + (vec2(float(i), float(j)) * 2.0 - 1.0) * u_srcTexel, 0.0).rgb);
     float focus = textureLod(u_focus, vec2(0.5), 0.0).r;
-    float centerZ = LinearZ(textureLod(u_depth, v_uv, 0.0).r);
-    float centerSize = Coc(centerZ, focus);
-    vec3 color = Finite(textureLod(u_src, v_uv, 0.0).rgb);
+    float z = LinearZ(textureLod(u_depth, v_uv, 0.0).r);
+    // (Sharp a little way either side of the focus, as a lens's depth of focus: on your rider the whole bike and
+    // rider stay crisp, not just its middle; the far distance blurs as much as it did. Signed: behind the focus
+    // +, in front -, so it grows with the distance and tells the gather which of two pixels is further.)
+    float s = 1.0 - focus / z;
+    float coc = clamp(max(abs(s) - u_zone, 0.0) / (1.0 - u_zone) * u_strength * u_maxBlur, 0.0, u_maxBlur);
+    o_color = vec4(color * 0.25, s < 0.0 ? -coc : coc);
+}
+)GLSL";
+
+// ---- Depth of field: bokeh gather at half resolution (rgb, circle of confusion) ------------
+constexpr const char* kDof = R"GLSL(
+uniform sampler2D u_src;    // kDofDown's
+uniform float u_maxBlur;    // half-resolution pixels
+uniform float u_reach;      // the most any pixel blurs at this strength (half-resolution pixels)
+uniform float u_radScale;
+uniform vec2  u_halfTexel;
+
+void main()
+{
+    vec4 center = textureLod(u_src, v_uv, 0.0);
+    float centerSize = abs(center.a);
+    vec3 color = Finite(center.rgb);
     float total = 1.0;
     float radius = u_radScale;
     // (The spiral turned one of four ways in each 2 x 2 block of pixels, which the merge averages back
     // together: smooth. A random turn per pixel, as it was, was never averaged - the blur looked grainy.)
     vec2 cell = mod(floor(gl_FragCoord.xy), 2.0);
     float angle = (cell.x + 2.0 * cell.y) * 0.6;
+    // (Over as far as anything blurs at this strength, not the most it could at 100%: at 40% only ~12 of its
+    // taps fell inside the blur seen - grainy.)
     for (int i = 0; i < 96; ++i) {
-        if (radius >= u_maxBlur)
+        if (radius >= u_reach)
             break;
         vec2 uv = v_uv + vec2(cos(angle), sin(angle)) * u_halfTexel * radius;
-        vec3 sampleColor = Finite(textureLod(u_src, uv, 0.0).rgb);
-        float sampleZ = LinearZ(textureLod(u_depth, uv, 0.0).r);
-        float sampleSize = Coc(sampleZ, focus);
-        if (sampleZ > centerZ)
+        vec4 s = textureLod(u_src, uv, 0.0);
+        float sampleSize = abs(s.a);
+        if (s.a > center.a)  // (further than this pixel: it can't blur over something nearer and sharper)
             sampleSize = clamp(sampleSize, 0.0, centerSize * 2.0);
         float m = smoothstep(radius - 0.5, radius + 0.5, sampleSize);
-        color += mix(color / total, sampleColor, m);
+        color += mix(color / total, Finite(s.rgb), m);
         total += 1.0;
         radius += u_radScale / radius;
         angle += 2.39996323;
     }
-    o_color = vec4(color / total, centerSize / u_maxBlur);
+    o_color = vec4(color / total, center.a);
+}
+)GLSL";
+
+// ---- Depth of field: the gather smoothed (a 3 x 3 tent over pixels blurred alike): what grain is left goes ----
+constexpr const char* kDofPost = R"GLSL(
+uniform sampler2D u_src;    // kDof's
+uniform float u_maxBlur;
+uniform vec2  u_halfTexel;
+
+void main()
+{
+    vec4 center = textureLod(u_src, v_uv, 0.0);
+    vec3 sum = vec3(0.0);
+    float weights = 0.0;
+    for (int j = -1; j <= 1; ++j) {
+        for (int i = -1; i <= 1; ++i) {
+            vec4 s = textureLod(u_src, v_uv + vec2(float(i), float(j)) * u_halfTexel, 0.0);
+            float w = (2.0 - abs(float(i))) * (2.0 - abs(float(j)));
+            w /= 1.0 + 3.0 * abs(abs(s.a) - abs(center.a));  // (not across an edge between sharp and blurred)
+            sum += Finite(s.rgb) * w;
+            weights += w;
+        }
+    }
+    o_color = vec4(weights > 0.0 ? sum / weights : Finite(center.rgb), abs(center.a) / u_maxBlur);
 }
 )GLSL";
 
@@ -3342,12 +3397,13 @@ uniform sampler2D u_focus;
 uniform float u_strength;
 uniform float u_maxBlur;
 uniform vec2  u_blurSize;   // the half resolution blur's size in pixels
+uniform float u_zone;       // (as the gather's)
 
 void main()
 {
     float focus = textureLod(u_focus, vec2(0.5), 0.0).r;
     float z = LinearZ(textureLod(u_depth, v_uv, 0.0).r);
-    float coc = clamp(abs(1.0 - focus / z) * u_strength * u_maxBlur, 0.0, u_maxBlur);
+    float coc = clamp(max(abs(1.0 - focus / z) - u_zone, 0.0) / (1.0 - u_zone) * u_strength * u_maxBlur, 0.0, u_maxBlur);
     vec3 sharp = Finite(textureLod(u_src, v_uv, 0.0).rgb);
     // The four half resolution pixels around this one (each of the gather's four turns once), weighted by
     // nearness and by how alike their blur is to this pixel's: a blurred background beside something in

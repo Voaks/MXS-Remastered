@@ -98,6 +98,7 @@ struct Config {
     // [Replay]
     bool   replayCameras    = false;      // the GoPro replay cameras (replay.h), on their own - not with the first person mod
     bool   replayThirdLock  = false;      // the game's 3rd person replay camera locked behind the rider (its own setting)
+    bool   replayControls   = true;       // the replay controls (replayui.h): a bar over a replay the game plays, never riding or spectating
     double replayDistance   = 4.5;        // 3rd person camera: m behind the rider
     double replayHeight     = 1.55;       // m above the rider (the middle of its body)
     double replayPitchDeg   = 12.0;       // look-down angle (positive = down)
@@ -121,6 +122,17 @@ struct Config {
     // finished 3D image (colour + depth) is reworked before the HUD is drawn over it.
     bool   shaders          = true;       // master switch for every effect below
     int    shaderToggleKey  = 0x76;       // VK_F7: flips the master switch
+    // The replay controls' keys (KEYBINDS > REPLAY): only while the game plays a replay, the menu closed.
+    int    replayHideKey     = 'H';       // the controls shown or hidden
+    int    replayPlayKey     = 'K';       // play / pause
+    int    replayBackKey     = 'J';       // back a few seconds (the game's rewind key, pressed once)
+    int    replayForwardKey  = 'L';       // on a few seconds (its skip key, pressed once)
+    int    replaySlowerKey   = 0xBD;      // VK_OEM_MINUS: slower
+    int    replayFasterKey   = 0xBB;      // VK_OEM_PLUS: faster
+    int    replayFreeCamKey  = 'F';       // the game's free (floating) camera
+    int    replayAddKeyKey   = 'N';       // a camera keyframe added where the free camera is
+    int    replayPlayKeysKey = 'P';       // the keyframes played (the game's keycam)
+    int    replayGreenKey    = 'G';       // green screen: only the bikes and riders
     bool   applyBeforeHud   = true;       // run the effects before the HUD (else at the end of the frame)
     double timeOfDay        = -1.0;       // hours 0..24; -1 = the game's own lighting
     bool   moveSun          = true;       // the time of day also turns the game's sun (its lighting)
@@ -150,6 +162,7 @@ struct Config {
     double jerseyFlow = 0.0;              // 0..1 your rider's jersey billows and flutters in the wind of your speed (the game's model shader)
     int    jerseyUntuck = 0;              // your rider's jersey: 0 tucked in (as the game has it), 1 untucked, 2 works loose as you lean forward and back
     double jerseyLooseMinutes = 5.0;      // 1..30 WORKS LOOSE: about how many minutes of riding until it's all the way out
+    int    jerseyFit = 0;                 // untucked / works loose: 0 baggy (the jersey flow all over), 1 fitted (tight but for the loose hem)
     bool   shadowGround     = true;       // detailed shadows: the ground turned away from the sun is shaded (berm faces, slopes)
     double shadowSoftness   = 0.5;        // 0..1 detailed shadows' edges: 0 crisp, 1 soft (and the steps a
                                           // low sun leaves on a berm's face smoothed the most)

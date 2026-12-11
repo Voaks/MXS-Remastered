@@ -27,6 +27,7 @@
 
 #include "log.h"
 #include "paths.h"
+#include "replayui.h"
 
 namespace mxcam {
 namespace setups {
@@ -242,7 +243,7 @@ void TypeText(HWND window, const std::string& text)
 bool Send(const std::string& name, bool writing, double now)
 {
 #ifdef _WIN32
-    if (g_step != Step::Idle && g_step != Step::Wait)
+    if ((g_step != Step::Idle && g_step != Step::Wait) || replayui::ConsoleBusy())
         return false;
     if (writing) {  // the setups folder, the first time
         const std::wstring folder = Folder();
@@ -1009,6 +1010,48 @@ const char* Status() { return g_status; }
 bool Busy() { return g_step != Step::Idle; }
 const std::string& Current() { return g_current; }
 bool Injected(long long lParam) { return (lParam & kMarker) != 0; }
+
+void PostKey(void* windowHandle, const GameKey& key, int phase)
+{
+#ifdef _WIN32
+    HWND window = static_cast<HWND>(windowHandle);
+    if (!window || !key.vk)
+        return;
+    const UINT scan = key.scan ? key.scan : MapVirtualKeyW(key.vk, MAPVK_VK_TO_VSC);
+    const LPARAM ext = key.extended ? (1ll << 24) : 0;
+    if (phase == 0) {
+        Press(window, key.vk, key.scan, key.extended);
+    } else if (phase == 1) {
+        PostMessageW(window, WM_KEYDOWN, key.vk, static_cast<LPARAM>(1 | scan << 16 | kMarker) | ext);
+    } else {
+        PostMessageW(window, WM_KEYUP, key.vk, static_cast<LPARAM>(1 | scan << 16 | kMarker | 0xC0000000ll) | ext);
+    }
+#else
+    (void)windowHandle;
+    (void)key;
+    (void)phase;
+#endif
+}
+
+void PostText(void* windowHandle, const std::string& text)
+{
+#ifdef _WIN32
+    if (windowHandle)
+        TypeText(static_cast<HWND>(windowHandle), text);
+#else
+    (void)windowHandle;
+    (void)text;
+#endif
+}
+
+GameKey ConsoleGameKey()
+{
+#ifdef _WIN32
+    return ConsoleKey();
+#else
+    return GameKey{};
+#endif
+}
 
 }  // namespace setups
 }  // namespace mxcam

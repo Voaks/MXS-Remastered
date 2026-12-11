@@ -876,6 +876,8 @@ BOOL GetCursorPos(POINT* point)
     return TRUE;
 }
 
+// (The pointer isn't moved: callers carry on from where it is.)
+BOOL SetCursorPos(int, int) { return FALSE; }
 BOOL ScreenToClient(HWND window, POINT*) { return window ? TRUE : FALSE; }
 BOOL IsWindow(HWND window) { return window != nullptr; }
 

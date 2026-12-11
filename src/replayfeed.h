@@ -44,5 +44,21 @@ bool PositionAt(int slot, double steady, double world, double& x, double& z);
 // F11 (the gamer tags' report): which replay, where in it, how surely.
 void Report(FILE* out);
 
+// For the replay controls (replayui.h; the game's thread): the replay watched, where in it (seconds, now, as
+// last placed and played on since) and how long it is. False: none known.
+struct Position {
+    bool        on = false;
+    double      at = 0, length = 0;  // seconds
+    double      rate = 1.0;          // as last measured (0: paused)
+    int         fixes = 0;           // how many times its riders have placed it (one more: placed again)
+    std::string name;
+};
+bool Now(Position& out);
+// Placed again by its riders as soon as they're seen (a skip or a seek: not in a second's time).
+void Urgent();
+// The game plays a replay (replay::PlayingDemo): one its chat can't tell (a practice's) is looked for among the
+// newest recordings by its riders alone.
+void HintPlayback(bool playing);
+
 }  // namespace replayfeed
 }  // namespace mxcam

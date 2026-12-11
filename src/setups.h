@@ -96,5 +96,13 @@ bool ReadGameKey(const char* setting, GameKey& out);
 // while the menu keeps the keyboard's to itself).
 bool Injected(long long lParam);
 
+// The mod's own presses to the game's window (the replay controls' too - replayui.h), marked as the mod's
+// (Injected): phase 0 a press (down, then up), 1 down only (held), 2 up only. Nothing on Linux.
+void PostKey(void* window, const GameKey& key, int phase);
+// Characters typed (into the game's console), exactly as written.
+void PostText(void* window, const std::string& text);
+// The game's console key (its settings; T if it can't be told).
+GameKey ConsoleGameKey();
+
 }  // namespace setups
 }  // namespace mxcam

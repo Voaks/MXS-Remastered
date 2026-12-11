@@ -60,6 +60,15 @@ void SetWatching(bool watching);
 void SetFollowingOther(bool other);
 // Whether watching, as last set (a replay the game plays that its chat can't tell included - NoteGameReset).
 bool Watching();
+// The game is playing a replay (it reset, its replay camera came up and its recording stays still): not riding,
+// not a race watched live. Until the next reset, or its recording grows again.
+bool PlayingDemo();
+// The game's camera this frame (Update): its heading (radians, about the world's up: atan2 of its forward's x and
+// z) and elevation (radians, up positive). False before it's been seen.
+bool GameCameraAngles(double& yaw, double& pitch);
+// The free look (replayui.h): the view turned to that heading and elevation, from where the game's camera is - the
+// correction for this frame (as the replay cameras'). False: not a camera.
+bool FreeLook(const double view[16], double yaw, double pitch, double correction[16], double rotationOnly[16]);
 // The game's 3rd person replay camera up: the middle of the bones of the rider it follows (as ObserveBones
 // has them: u_bone_t's space), where it should be this frame. False with none followed.
 bool FollowedRider(double world[3]);

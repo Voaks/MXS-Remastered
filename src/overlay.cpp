@@ -65,6 +65,8 @@
 #include "skins.h"
 #include "postfx.h"
 #include "replay.h"
+#include "replayfeed.h"
+#include "replayui.h"
 #include "sound_packs.h"
 #include "texfilter.h"
 
@@ -2518,7 +2520,8 @@ const RowDef kRows[] = {
         .Help("Blurs what's out of focus: the bars and the far distance when focused down the "
               "track."),
     Slider(kTabGraphics, nullptr,           "Focus distance",       &Config::dofFocus,         0.0,   100.0, 0.5,    1.0,    1, " m", "Auto")
-        .Help("Where depth of field focuses. Auto focuses on the middle of the screen, easing "
+        .Help("Where depth of field focuses. Auto keeps your rider sharp in third person and blurs "
+              "what's behind; in first person it focuses on the middle of the screen, easing "
               "between distances like an eye."),
     Choice3(kTabGraphics, "IMAGE QUALITY",   "Anti-aliasing",        &Config::antiAliasing, "OFF", "FXAA", "HIGH")
         .Help("Smooths jagged edges (FXAA). HIGH follows long edges further for cleaner lines at "
@@ -2575,12 +2578,23 @@ const RowDef kRows[] = {
         .Help("WORKS LOOSE: about how long you ride before the jersey is all the way out. Riding works it out "
               "slowly by itself, and throwing your body around - whips, wheelies, hard landings - gets it "
               "there sooner; just cruising takes up to twice as long."),
+    Choice2(kTabExperimental, nullptr,          "Jersey fit", &Config::jerseyFit, "BAGGY", "FITTED").Child()
+        .Help("How Jersey flow moves an untucked jersey. BAGGY: the whole jersey moves in the wind. FITTED: the "
+              "jersey is tight to your body and only moves a little, while the loose hem hanging out over the "
+              "pants flaps more. With WORKS LOOSE, the hem flaps more as it comes out."),
     // ======== REPLAY ========
+    Toggle(kTabReplay, "REPLAY CONTROLS",  "Replay controls",      &Config::replayControls)
+        .Help("A control bar over replays you watch (a saved replay, or one played from the game's menu) - never "
+              "while you ride or spectate a race. Scrub the timeline, play / pause, slow motion and faster, hold "
+              "the arrows to rewind or fast forward, the game's free camera with keyframes, its field of view, "
+              "and a green screen that leaves only the bikes and riders. It works the game's own playback keys "
+              "and console for you; the game's own keys keep working. Its keys are on the KEYBINDS tab (VIEW "
+              "CONTROLS on the bar).")
+        .Col(0),
     Toggle(kTabReplay, "GOPRO CAMERAS",    "GoPro cameras",        &Config::replayCameras)
         .Help("In replays and races you watch, with the game's camera in first person: a GoPro on the "
               "rider's helmet or chest. Its own setting: the first person mod doesn't have to be on - "
-              "and can't be: turn it off first.")
-        .Col(0),
+              "and can't be: turn it off first."),
     Choice4(kTabReplay, nullptr,           "Mount",                &Config::replayMount, "HELMET TOP", "HELMET LEFT",
             "HELMET RIGHT", "CHEST")
         .Help("HELMET TOP, LEFT and RIGHT: a GoPro on top of the helmet or on its side. CHEST: on the "
@@ -2708,7 +2722,7 @@ const RowDef kRows[] = {
     Slider(kTabGameplay,    nullptr,           "Back: height",         &Config::lookBackHeight,   -1.0,  1.0,  0.01, 1.0,   2, " m", nullptr, true)
         .Help("Custom camera: moves your eyes up (+) or down (-) while looking back."),
     // ======== KEYBINDS ========
-    KeyRow(kTabKeybinds, "KEYBINDS",       "Open / close this menu",    &Config::menuKey)
+    KeyRow(kTabKeybinds, "GENERAL",        "Open / close this menu",    &Config::menuKey)
         .Help("Opens and closes this menu. Click the key, then press the new one. Esc cancels."),
     KeyRow(kTabKeybinds, nullptr,          "First person mod on / off", &Config::toggleKey)
         .Help("Turns the first-person camera mod on and off in game (the FIRST PERSON tab's First "
@@ -2729,6 +2743,36 @@ const RowDef kRows[] = {
               "it, Esc cancels. Paddles: an Xbox Elite controller's paddles work when they aren't mapped "
               "to another button in the Xbox Accessories app; other controllers' paddles work when they "
               "show up as buttons of their own."),
+    KeyRow(kTabKeybinds, "REPLAY",         "Show / hide the replay bar", &Config::replayHideKey)
+        .Help("In a replay: shows or hides the replay controls' bar (its keys work either way). Click the key, "
+              "then press the new one. Esc cancels."),
+    KeyRow(kTabKeybinds, nullptr,          "Play / pause",              &Config::replayPlayKey)
+        .Help("In a replay: plays or pauses it (the game's own pause key works too). Click the key, then press "
+              "the new one. Esc cancels."),
+    KeyRow(kTabKeybinds, nullptr,          "Back a few seconds",        &Config::replayBackKey)
+        .Help("In a replay: back a few seconds - hold it to keep rewinding (the game's own rewind key works "
+              "too). Click the key, then press the new one. Esc cancels."),
+    KeyRow(kTabKeybinds, nullptr,          "On a few seconds",          &Config::replayForwardKey)
+        .Help("In a replay: on a few seconds - hold it to keep fast forwarding (the game's own skip key works "
+              "too). Click the key, then press the new one. Esc cancels."),
+    KeyRow(kTabKeybinds, nullptr,          "Slower",                    &Config::replaySlowerKey)
+        .Help("In a replay: plays it slower (100%, 75%, 50%, 25%, 10%). Click the key, then press the new one. "
+              "Esc cancels."),
+    KeyRow(kTabKeybinds, nullptr,          "Faster",                    &Config::replayFasterKey)
+        .Help("In a replay: plays it faster (back up to 100%, then 2x, 4x, 8x). Click the key, then press the "
+              "new one. Esc cancels."),
+    KeyRow(kTabKeybinds, nullptr,          "Free camera",               &Config::replayFreeCamKey)
+        .Help("In a replay: the game's free (floating) camera - fly it with the game's own free camera "
+              "controls. Click the key, then press the new one. Esc cancels."),
+    KeyRow(kTabKeybinds, nullptr,          "Add keyframe",              &Config::replayAddKeyKey)
+        .Help("In a replay: a camera keyframe where the free camera is now, at this moment of the replay. "
+              "Click the key, then press the new one. Esc cancels."),
+    KeyRow(kTabKeybinds, nullptr,          "Play keyframes",            &Config::replayPlayKeysKey)
+        .Help("In a replay: the camera flies along your keyframes (again: back to the free camera). Click the "
+              "key, then press the new one. Esc cancels."),
+    KeyRow(kTabKeybinds, nullptr,          "Green screen",              &Config::replayGreenKey)
+        .Help("In a replay: green screen on or off - only the bikes and riders, on pure green, to film over "
+              "something else. Click the key, then press the new one. Esc cancels."),
     // ======== OTHER ========
     Toggle(kTabOther, "THIS MENU",      "Fade while adjusting",      &Config::fadeMenu)
         .Help("While you drag a GRAPHICS slider (or step it with the arrow keys) the menu fades out, "
@@ -3171,6 +3215,10 @@ double Seconds()
 }
 
 std::atomic<bool> g_menuOpen{ false };  // read by the window procedure (the window's thread)
+bool g_openReplayKeys = false;      // VIEW CONTROLS clicked on the replay bar: the menu opens on the replay keys
+bool g_scrollToReplayKeys = false;  // (and its list is scrolled to them)
+std::atomic<int> g_replayHot[4] = { 0, 0, 0, 0 };  // the replay bar: clicks there go to it, not the game
+std::atomic<bool> g_replayAiming{ false };          // the replay's free camera: the right button aims it, not the game's
 extern std::atomic<int> g_timerHot[4];      // (the lap timer's, below)
 extern std::atomic<int> g_standingsHot[4];  // (the standings', below)
 extern std::atomic<int> g_flagsHot[4];      // (the racing flags', below)
@@ -3210,6 +3258,19 @@ LRESULT CALLBACK PanelWindowProc(HWND window, UINT message, WPARAM wParam, LPARA
             SetCursor(nullptr);
             return TRUE;
         }
+    }
+    // The replay controls: the game's playback keys pressed by hand followed; a press on the bar goes to it only.
+    if (message == WM_KEYDOWN && !(lParam & (1 << 30)) && !g_menuOpen.load(std::memory_order_relaxed))
+        replayui::NoteKeyDown(static_cast<unsigned>(wParam));
+    if ((message == WM_RBUTTONDOWN || message == WM_RBUTTONUP || message == WM_RBUTTONDBLCLK) &&
+        !g_menuOpen.load(std::memory_order_relaxed) && g_replayAiming.load(std::memory_order_relaxed))
+        return 0;
+    if ((message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK || message == WM_RBUTTONDOWN) &&
+        !g_menuOpen.load(std::memory_order_relaxed) && g_replayHot[2].load() > 0) {
+        const int x = static_cast<short>(LOWORD(lParam)), y = static_cast<short>(HIWORD(lParam));
+        if (x >= g_replayHot[0].load() && y >= g_replayHot[1].load() && x < g_replayHot[0].load() + g_replayHot[2].load() &&
+            y < g_replayHot[1].load() + g_replayHot[3].load())
+            return 0;
     }
     // The lap timer: a press on it (unpinned) or its pin goes to it only.
     if ((message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK) && !g_menuOpen.load(std::memory_order_relaxed) &&
@@ -3616,6 +3677,7 @@ bool WeatherRowHidden(const RowDef& def, const Config& cfg)
            (autumnRow && cfg.weather != kWeatherAutumn) || ((def.option == &Config::standingsSkin || def.flag == &Config::standingsPages || def.flag == &Config::standingsPopups) && !cfg.standings) ||
            (def.option == &Config::speedoUnits && !cfg.speedometer) ||
            (def.number == &Config::jerseyLooseMinutes && cfg.jerseyUntuck != 2) ||
+           (def.option == &Config::jerseyFit && cfg.jerseyUntuck == 0) ||
            (lightsRow && !cfg.stadiumLights);
 }
 
@@ -4690,6 +4752,11 @@ void BuildPanel(int screenWidth, int screenHeight, const Input& in, double now)
         float headingTop = -1;
         if (def.tab != lastTab || section != lastSection) {
             headingTop = y;
+            // (VIEW CONTROLS on the replay bar: the list scrolled to its keys.)
+            if (g_scrollToReplayKeys && def.tab == kTabKeybinds && section && strcmp(section, "REPLAY") == 0) {
+                g_scrollToReplayKeys = false;
+                g_panel.scrollTarget = Clamp(g_panel.scroll + (headingTop - (boxY + topPad)), 0.0f, maxScroll);
+            }
             char heading[96];
             if (searching)
                 snprintf(heading, sizeof heading, "%s  \xB7  %s", kTabs[def.tab], section);
@@ -6807,7 +6874,7 @@ void LapTimerUpdate(double now)
     // (And for the lap timer: your place in the race on it.)
     // (And the replay cameras: whether you're watching - a saved replay or a race you're not in.)
     const bool board = boardCfg.standings || (boardCfg.gamerTags && boardCfg.gamerTagPlace) || boardCfg.lapTimer ||
-                       boardCfg.replayCameras || boardCfg.replayThirdLock || boardCfg.racingFlags;
+                       boardCfg.replayCameras || boardCfg.replayThirdLock || boardCfg.racingFlags || replayui::Looking();
     gamertags::FeedStandings(board);
     // The track the game's recording names: the lap timer takes it (it can't tell a stadium's tracks
     // apart by their start gate).
@@ -9085,6 +9152,689 @@ bool GameCursorPos(float& x, float& y)
     return true;
 }
 
+// ---- The replay controls (replayui.h) ------------------------------------------------------------
+// A bar along the bottom over a replay the game plays (never riding or spectating), in the menu's colours:
+//     REPLAY  NAME                       status                              1:23.4 / 5:40.0
+//     [=================o-------------|-------|-------------------------------------------]  the timeline
+//     [<<] [>||] [>>]   [-] 100% [+]                         CAMERA [VIEW] [FREE] [CHASE] [HELMET]
+//     KEYFRAMES [ADD] [DELETE] [CLEAR] [PLAY]   FOV ---o--- 85     [GREEN SCREEN] [VIEW CONTROLS] [HIDE]
+// It fades away once the mouse has been still a few seconds (moved: back), and hides with the game's menu.
+KeyState g_replayMouse;
+struct ReplayKeys {
+    KeyState hide, play, back, forward, slower, faster, freeCam, addKey, playKeys, green;
+};
+ReplayKeys g_replayKeys;
+struct ReplayBar {
+    bool   dragTime = false, dragFov = false;
+    double dragAt = 0;
+    double previewAt = -1, previewSent = -1;  // (the timeline dragged: the last moment sent, and when)
+    int    holdButton = 0;  // (◀◀ / ▶▶ held with the mouse: -1 / 1)
+    int    holdKey = 0;     // (their keys held)
+    float  lastMx = -1, lastMy = -1;
+    double movedAt = -1e9;
+    double hiddenSince = -1;
+    float  alpha = 0;
+    double alphaAt = -1;
+    bool   aiming = false;   // (the right button held in the free camera: the mouse aims it)
+    POINT  aimAt{};          // (where the cursor is held meanwhile, on the screen)
+} g_replayBar;
+
+void SetReplayHot(float x, float y, float w, float h)
+{
+    g_replayHot[0] = static_cast<int>(x);
+    g_replayHot[1] = static_cast<int>(y);
+    g_replayHot[2] = static_cast<int>(w);
+    g_replayHot[3] = static_cast<int>(h);
+}
+
+void FormatReplayTime(double seconds, char* out, size_t size)
+{
+    seconds = std::max(0.0, seconds);
+    const int tenths = static_cast<int>(seconds * 10.0);
+    snprintf(out, size, "%d:%02d.%d", tenths / 600, (tenths / 10) % 60, tenths % 10);
+}
+
+// The keys (KEYBINDS > REPLAY), polled while a replay plays and the menu's closed.
+void ReplayHotkeys(double now, bool focus)
+{
+    const Config& cfg = GetConfig();
+    ReplayKeys& k = g_replayKeys;
+    const bool can = focus && !replayui::TypingInConsole();
+    const auto Poll = [&](KeyState& key, int vk) { return PollKey(key, can ? vk : 0, false, now); };
+    if (Poll(k.hide, cfg.replayHideKey))
+        replayui::ToggleShown();
+    if (Poll(k.play, cfg.replayPlayKey))
+        replayui::TogglePause();
+    if (Poll(k.slower, cfg.replaySlowerKey))
+        replayui::Slower();
+    if (Poll(k.faster, cfg.replayFasterKey))
+        replayui::Faster();
+    if (Poll(k.freeCam, cfg.replayFreeCamKey))
+        replayui::SetCamera(replayui::CameraMode() == replayui::Camera::Free ? replayui::Camera::Chase : replayui::Camera::Free);
+    if (Poll(k.addKey, cfg.replayAddKeyKey))
+        replayui::AddKeyframe();
+    if (Poll(k.playKeys, cfg.replayPlayKeysKey))
+        replayui::PlayKeyframes();
+    if (Poll(k.green, cfg.replayGreenKey))
+        replayui::SetGreenScreen(!replayui::GreenScreen());
+    // Back / on: pressed once, a few seconds; held, the game's rewind / skip key held down.
+    Poll(k.back, cfg.replayBackKey);
+    Poll(k.forward, cfg.replayForwardKey);
+    const int want = k.back.down ? -1 : k.forward.down ? 1 : 0;
+    if (want != g_replayBar.holdKey) {
+        g_replayBar.holdKey = want;
+        if (g_replayBar.holdButton == 0)
+            replayui::Hold(want);
+    }
+}
+
+void ReplayBarFrame(HWND window, double now)
+{
+    ReplayBar& bar = g_replayBar;
+    if (!replayui::Active()) {
+        SetReplayHot(0, 0, 0, 0);
+        g_replayAiming = false;
+        if (bar.holdButton != 0 || bar.holdKey != 0)
+            replayui::Hold(0);
+        bar = ReplayBar{};
+        return;
+    }
+    SubclassWindow(window);  // (the game's own keys followed; clicks on the bar kept from the game)
+    const bool focus = GameHasFocus();
+    ReplayHotkeys(now, focus);
+    // Hidden off the race and with the game's own menu over it (a quarter of a second of either).
+    const bool menuOver = !SceneOnScreen() || GameMenuPageShown();
+    if (!menuOver)
+        bar.hiddenSince = -1;
+    else if (bar.hiddenSince < 0)
+        bar.hiddenSince = now;
+    RECT client;
+    if (!GetClientRect(window, &client) || client.right <= 0 || client.bottom <= 0)
+        return;
+    const int width = client.right, height = client.bottom;
+    float mx = -1, my = -1;
+    const bool cursor = focus && GameCursorPos(mx, my) && mx >= 0 && my >= 0 && mx < width && my < height;
+    // The free camera aimed: the right button held and the mouse moved (the cursor held where it was pressed).
+    const bool freeCam = replayui::CameraMode() == replayui::Camera::Free && !replayui::KeyframesPlaying();
+    g_replayAiming = freeCam;
+    {
+        const bool right = focus && freeCam && (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0;
+        if (right && !bar.aiming) {
+            const bool onBar = g_replayHot[2].load() > 0 && mx >= g_replayHot[0].load() && my >= g_replayHot[1].load() &&
+                               mx < g_replayHot[0].load() + g_replayHot[2].load() && my < g_replayHot[1].load() + g_replayHot[3].load();
+            if (cursor && !onBar && GetCursorPos(&bar.aimAt))
+                bar.aiming = true;
+        } else if (!right) {
+            bar.aiming = false;
+        }
+        POINT p;
+        if (bar.aiming && GetCursorPos(&p)) {
+            const int dx = p.x - bar.aimAt.x, dy = p.y - bar.aimAt.y;
+            if (dx != 0 || dy != 0) {
+                replayui::Look(dx, dy);
+                if (!SetCursorPos(bar.aimAt.x, bar.aimAt.y))
+                    bar.aimAt = p;  // (the pointer can't be held: the next move from here)
+            }
+        }
+    }
+    if (bar.aiming) {  // (aiming isn't the mouse wanting the bar)
+        bar.lastMx = mx;
+        bar.lastMy = my;
+    }
+    if (cursor && (std::fabs(mx - bar.lastMx) > 1.5f || std::fabs(my - bar.lastMy) > 1.5f)) {
+        if (bar.lastMx >= 0)
+            bar.movedAt = now;
+        bar.lastMx = mx;
+        bar.lastMy = my;
+    }
+    const float scale = std::round(Clamp(std::fmin(height / 1080.0f, width / 1440.0f), 0.6f, 2.0f) * 20.0f) / 20.0f;  // (as the menu's)
+    SavedState saved;
+    SaveState(saved);
+    if (!EnsureResources(scale)) {
+        RestoreState(saved);
+        return;
+    }
+    const float s = g_atlasScale;
+    const auto S = [s](float v) { return std::round(v * s); };
+
+    // Where it goes.
+    const float pad = S(18), headerH = S(24), lineH = S(38), rowH = S(36), rowGap = S(12);
+    const float barW = std::round(std::fmin(static_cast<float>(width) - S(48), S(1180)));
+    const float barH = pad + headerH + lineH + rowH + rowGap + rowH + pad;
+    const float bx = std::round((width - barW) * 0.5f), by = std::round(height - S(26) - barH);
+    const auto Inside = [&](float x, float y, float w, float h) { return cursor && mx >= x && mx < x + w && my >= y && my < y + h; };
+    const bool overBar = Inside(bx, by, barW, barH);
+
+    // Shown: wanted, not under the game's menu, and the mouse moved lately (or on it, or busy with it).
+    static const bool testBar = GetEnvironmentVariableA("MXCAM_TEST_REPLAY_BAR", nullptr, 0) > 0;  // (tests: always up)
+    const bool busy = bar.dragTime || bar.dragFov || bar.holdButton != 0;
+    const bool wanted = replayui::Shown() && (testBar || !(menuOver && now - bar.hiddenSince >= 0.25));
+    const bool awake = testBar || busy || overBar || now - bar.movedAt < 3.0;
+    const double dt = bar.alphaAt >= 0 ? Clamp(now - bar.alphaAt, 0.0, 0.1) : 0.0;
+    bar.alphaAt = now;
+    const float target = wanted && awake ? 1.0f : 0.0f;
+    bar.alpha += (target - bar.alpha) * static_cast<float>(Clamp(dt / (target > bar.alpha ? 0.12 : 0.4), 0.0, 1.0));
+    if (target == 0.0f && bar.alpha < 0.02f)
+        bar.alpha = 0.0f;
+    if (bar.alpha <= 0.0f || !wanted) {
+        SetReplayHot(0, 0, 0, 0);
+        if (bar.holdButton != 0) {
+            bar.holdButton = 0;
+            replayui::Hold(bar.holdKey);
+        }
+        if (bar.dragFov)
+            replayui::CommitFov();
+        bar.dragTime = bar.dragFov = false;
+        RestoreState(saved);
+        return;
+    }
+    const bool live = bar.alpha > 0.5f;  // (taking the mouse)
+    SetReplayHot(bx, by, live ? barW : 0, barH);
+    const bool wasDown = g_replayMouse.down;
+    PollKey(g_replayMouse, VK_LBUTTON, false, now);
+    const bool down = g_replayMouse.down, pressed = live && down && !wasDown, released = !down && wasDown;
+
+    g_batch.clear();
+    g_keepRanges.clear();
+    g_clips.clear();
+    const float thin = std::fmax(1.0f, S(1));
+    const float uv = 4.0f / kAtlasSize;
+    const auto Tri = [&](float x0, float y0, float x1, float y1, float x2, float y2, uint32_t c) {
+        const Vertex a{ x0, y0, uv, uv, c }, b{ x1, y1, uv, uv, c }, d{ x2, y2, uv, uv, c };
+        g_batch.insert(g_batch.end(), { a, b, d });
+    };
+    const uint32_t gold = Rgba(255, 200, 70, 1.0f), amber = Rgba(255, 176, 64, 1.0f);
+    const uint32_t green = Rgba(40, 200, 90, 1.0f);
+    const uint32_t groupName = Rgba(146, 146, 154, 1.0f);  // (the groups' names: quiet, so the controls stand out)
+    const uint32_t ink = White(0.95f);
+    const auto Diamond = [&](float cx, float cy, float r, uint32_t c) {
+        Tri(cx, cy - r, cx + r, cy, cx, cy + r, c);
+        Tri(cx, cy - r, cx, cy + r, cx - r, cy, c);
+    };
+
+    // The panel (as the menu's cards): a soft shadow under it, a faint outline, dark glass shaded top to
+    // bottom with a red glow rising from its bottom, a light along its top, the menu's colour across the
+    // middle of its top edge.
+    const float pr = S(14);
+    for (int i = 4; i >= 1; --i) {
+        const float e = S(3.0f * i);
+        RoundedRect(bx - e, by - e + S(6), barW + 2 * e, barH + 2 * e, pr + e, Dark(0, 0, 0, 0.07f));
+    }
+    RoundedRect(bx - thin, by - thin, barW + 2 * thin, barH + 2 * thin, pr + thin, White(0.11f));
+    GradientRounded(bx, by, barW, barH, pr, Dark(30, 30, 34, 0.94f), Dark(11, 11, 13, 0.94f));
+    GlowRounded(bx, by, barW, barH, pr,
+                GlowSpec{ bx + barW * 0.5f, by + barH + S(12), barW * 0.6f, barH * 0.85f, AccentC(200, 16, 24, 0),
+                          AccentC(200, 16, 24, 1), AccentC(200, 16, 24, 2), 0.14f });
+    Rect(bx + pr, by + thin, barW - 2 * pr, thin, White(0.07f));
+    {
+        const float lw = std::fmax(1.0f, S(2)), half = std::round(barW * 0.32f);
+        GradientH(bx + barW * 0.5f - half, by - thin, half, lw, Faded(kAccent, 0.0f), kAccentHot);
+        GradientH(bx + barW * 0.5f, by - thin, half, lw, kAccentHot, Faded(kAccent, 0.0f));
+    }
+
+    // ---- The header: REPLAY on a red tag, the replay's name; what's going on; the time ----
+    double at = 0, length = 0;
+    const bool placed = replayui::Where(at, length);
+    const float hx = bx + pad, hy = by + pad;
+    const float headMid = hy + headerH * 0.5f;
+    const float smallY = std::round(headMid - LineHeight(kFontSmall) * 0.5f);
+    float headLeft = hx;
+    {
+        const float tagW = std::round(TextWidth(kFontSmall, "REPLAY", S(2)) + S(18)), tagH = S(22);
+        const float tagY = std::round(headMid - tagH * 0.5f);
+        GradientRounded(hx, tagY, tagW, tagH, S(5), kAccentHot, kAccentDeep);
+        Rect(hx + S(5), tagY + thin, tagW - S(10), thin, White(0.25f));
+        Text(kFontSmall, hx + S(9), smallY, "REPLAY", White(1.0f), S(2));
+        headLeft = hx + tagW + S(12);
+        replayfeed::Position pos;
+        if (replayfeed::Now(pos) && !pos.name.empty()) {
+            std::string name = pos.name;
+            for (char& c : name)
+                c = static_cast<char>(toupper(static_cast<unsigned char>(c)));
+            while (name.size() > 4 && TextWidth(kFontSmall, name.c_str(), S(1)) > barW * 0.3f)
+                name.erase(name.size() - 4);
+            Text(kFontSmall, headLeft, smallY, name.c_str(), Rgba(190, 190, 196, 1.0f), S(1));
+            headLeft += TextWidth(kFontSmall, name.c_str(), S(1)) + S(12);
+        }
+    }
+    float headRight = bx + barW - pad;
+    {
+        // (Where it is, bright; " / " and how long it is, dimmer.)
+        char a1[16], a2[24];
+        if (placed) {
+            FormatReplayTime(bar.dragTime ? bar.dragAt : at, a1, sizeof a1);
+            char total[16];
+            FormatReplayTime(length, total, sizeof total);
+            snprintf(a2, sizeof a2, " / %s", total);
+        } else {
+            snprintf(a1, sizeof a1, "-:--.-");
+            snprintf(a2, sizeof a2, " / -:--.-");
+        }
+        const float w2 = TextWidth(kFontValue, a2, 0), w1 = TextWidth(kFontValue, a1, 0);
+        const float vy = std::round(headMid - LineHeight(kFontValue) * 0.5f);
+        Text(kFontValue, headRight - w2, vy, a2, Rgba(128, 128, 136, 1.0f), 0);
+        Text(kFontValue, headRight - w2 - w1, vy, a1, placed ? White(1.0f) : kDim, 0);
+        headRight -= w1 + w2 + S(12);
+    }
+    {
+        // (In the middle, on a chip: what the game said last, a seek going on, a key the mod can't press, the
+        // green screen; in free cam with nothing else, how to look around.)
+        const char* missing = nullptr;
+        char said[160] = "";
+        uint32_t tone = ink;
+        bool pulse = false;
+        const char* status = replayui::Status(now);
+        if (status[0]) {
+            snprintf(said, sizeof said, "%s", status);
+        } else if (replayui::Seeking()) {
+            snprintf(said, sizeof said, "GOING THERE...");
+            pulse = true;
+        } else if (!replayui::KeysUsable(missing)) {
+            snprintf(said, sizeof said, "THE GAME'S %s KEY IS A CONTROLLER BUTTON - SET A KEYBOARD KEY FOR IT IN THE GAME", missing);
+            tone = amber;
+        } else if (replayui::GreenScreen()) {
+            snprintf(said, sizeof said, "GREEN SCREEN");
+            tone = green;
+        } else if (freeCam) {
+            snprintf(said, sizeof said, bar.aiming ? "LOOKING AROUND" : "HOLD THE RIGHT MOUSE BUTTON AND DRAG TO LOOK AROUND");
+            tone = groupName;
+        }
+        if (said[0]) {
+            const float sw = TextWidth(kFontSmall, said, S(1));
+            const float cw = std::round(sw + S(32)), ch = S(22);
+            const float room = headRight - headLeft;
+            float cx0 = std::round(bx + (barW - cw) * 0.5f);
+            if (cw <= room)
+                cx0 = Clamp(cx0, headLeft, headRight - cw);  // (kept clear of the name and the time)
+            const float cy0 = std::round(headMid - ch * 0.5f);
+            RoundedRect(cx0, cy0, cw, ch, ch * 0.5f, Faded(tone, 0.13f));
+            const float dot = pulse ? 0.45f + 0.55f * static_cast<float>(0.5 + 0.5 * std::sin(now * 7.0)) : 1.0f;
+            Disc(cx0 + S(12), headMid, S(3), Faded(tone, dot));
+            Text(kFontSmall, cx0 + S(21), smallY, said, tone, S(1));
+        }
+    }
+
+    // ---- The timeline ----
+    const float tx = bx + pad, tw = barW - 2 * pad;
+    const float ty = by + pad + headerH + std::round(lineH * 0.5f);
+    const bool onTrack = live && Inside(tx - S(6), ty - S(14), tw + S(12), S(28));
+    const bool trackHot = onTrack || bar.dragTime;
+    const float trackH = trackHot ? S(8) : S(6);
+    const auto TimeAtX = [&](float x) { return length * Clamp((x - tx) / tw, 0.0f, 1.0f); };
+    const auto XAtTime = [&](double t) { return tx + tw * static_cast<float>(length > 0 ? Clamp(t / length, 0.0, 1.0) : 0.0); };
+    RoundedRect(tx, ty - trackH * 0.5f, tw, trackH, trackH * 0.5f, White(0.11f));
+    if (placed && length > 0) {
+        if (pressed && onTrack) {
+            bar.dragTime = true;
+            bar.dragAt = TimeAtX(mx);
+        }
+        if (bar.dragTime && cursor)
+            bar.dragAt = TimeAtX(mx);
+        // (Dragged: the replay sent there as it goes - a few times a second, as fast as the game's skip and
+        // rewind keys get there - so what's at the mouse shows; let go: there.)
+        if (bar.dragTime && !released && std::fabs(bar.dragAt - bar.previewAt) > 0.5 && now - bar.previewSent > 0.12) {
+            bar.previewAt = bar.dragAt;
+            bar.previewSent = now;
+            replayui::SeekPreview(bar.dragAt);
+        }
+        if (bar.dragTime && released) {
+            bar.dragTime = false;
+            bar.previewAt = -1;
+            replayui::SeekPreview(bar.dragAt);
+        }
+        const double shown = bar.dragTime ? bar.dragAt : at;
+        const float px = XAtTime(shown);
+        // (The mouse over it: a lighter band up to the mouse, as a video player's.)
+        if (onTrack && !bar.dragTime) {
+            const float hxm = Clamp(mx, tx, tx + tw);
+            if (hxm > tx + trackH)
+                RoundedRect(tx, ty - trackH * 0.5f, hxm - tx, trackH, trackH * 0.5f, White(0.10f));
+        }
+        if (px > tx + 1)
+            ShadedQuad(tx + trackH * 0.5f, ty - trackH * 0.5f, px, ty + trackH * 0.5f, kAccentDeep, kAccentHot, kAccentHot, kAccentDeep);
+        if (px > tx)
+            Disc(tx + trackH * 0.5f, ty, trackH * 0.5f, kAccentDeep);
+        // The keyframes: gold diamonds on the track.
+        for (double k : replayui::KeyframeTimes()) {
+            if (k < 0 || k > length)
+                continue;
+            const float kx = std::round(XAtTime(k)), d = trackHot ? S(7) : S(6);
+            Diamond(kx, ty, d + std::fmax(1.0f, S(1.5f)), Dark(8, 8, 10, 1.0f));
+            Diamond(kx, ty, d, gold);
+        }
+        // The knob: a glow of the menu's colour round it while it's taken, a shadow, white with a red middle.
+        const float knob = trackHot ? S(9) : S(7);
+        if (trackHot) {
+            Disc(px, ty, knob * 2.1f, Faded(kAccent, 0.12f));
+            Disc(px, ty, knob * 1.55f, Faded(kAccent, 0.18f));
+        }
+        Disc(px, ty + S(1), knob + thin * 1.5f, Dark(0, 0, 0, 0.6f));
+        Disc(px, ty, knob, White(1.0f));
+        Disc(px, ty, std::round(knob * 0.45f), kAccent);
+        // The time under the mouse, on a tag pointing at it.
+        if (trackHot) {
+            char hoverText[16];
+            const double ht = bar.dragTime ? bar.dragAt : TimeAtX(mx);
+            FormatReplayTime(ht, hoverText, sizeof hoverText);
+            const float hw = std::round(TextWidth(kFontSmall, hoverText, S(1)) + S(16)), hh = std::round(LineHeight(kFontSmall) + S(8));
+            const float hxc = bar.dragTime ? px : Clamp(mx, tx, tx + tw);
+            const float bx2 = std::round(Clamp(hxc - hw * 0.5f, bx + S(4), bx + barW - hw - S(4))), by2 = std::round(ty - S(18) - hh);
+            const uint32_t tagColor = Dark(40, 40, 46, 0.97f);
+            RoundedRect(bx2 - thin, by2 - thin, hw + 2 * thin, hh + 2 * thin, S(5) + thin, White(0.14f));
+            RoundedRect(bx2, by2, hw, hh, S(5), tagColor);
+            const float tipX = Clamp(hxc, bx2 + S(8), bx2 + hw - S(8));
+            Tri(tipX - S(5), by2 + hh, tipX + S(5), by2 + hh, tipX, by2 + hh + S(5), tagColor);
+            Text(kFontSmall, bx2 + S(8), by2 + S(4), hoverText, White(1.0f), S(1));
+        }
+    } else {
+        const char* wait = "FINDING WHERE THE REPLAY IS...";
+        const float ww = TextWidth(kFontSmall, wait, S(1));
+        Text(kFontSmall, std::round(tx + (tw - ww) * 0.5f), std::round(ty + S(8)), wait, kDim, S(1));
+        bar.dragTime = false;
+    }
+
+    // ---- Buttons: dark plates with a fine outline; on = the menu's colour (green screen: green) ----
+    const float bh = rowH - S(4);
+    const float br = S(6), ri = std::fmax(br - thin, 1.0f);
+    struct Shade { uint32_t top, bottom; };
+    const auto ShadeOf = [&](bool on, bool hot, bool held, bool isGreen) -> Shade {
+        if (on && isGreen)
+            return { hot ? Rgba(76, 228, 128, 1.0f) : Rgba(52, 208, 104, 1.0f), Rgba(20, 126, 58, 1.0f) };
+        if (on)
+            return { hot ? Accent(252, 76, 82, 1.0f) : Accent(232, 44, 52, 1.0f), kAccentDeep };
+        if (held)
+            return { Dark(22, 22, 25, 1.0f), Dark(30, 30, 34, 1.0f) };
+        if (hot)
+            return { Dark(64, 64, 71, 1.0f), Dark(40, 40, 45, 1.0f) };
+        return { Dark(44, 44, 50, 1.0f), Dark(27, 27, 31, 1.0f) };
+    };
+    const auto EdgeOf = [&](bool on, bool hot, bool isGreen) {
+        if (on)
+            return isGreen ? Rgba(110, 240, 156, 1.0f) : Accent(255, 100, 106, 1.0f);
+        return hot ? Rgba(128, 128, 136, 1.0f) : Rgba(66, 66, 73, 1.0f);
+    };
+    // (A plate's fill, x0 to x0 + w: rounded only at its group's ends.)
+    const auto Fill = [&](float x0, float y0, float w, float h, bool first, bool last, const Shade& sh, bool shine) {
+        GradientRounded(x0, y0, w, h, ri, sh.top, sh.bottom);
+        if (!first)
+            GradientV(x0, y0, ri, h, sh.top, sh.bottom);
+        if (!last)
+            GradientV(x0 + w - ri, y0, ri, h, sh.top, sh.bottom);
+        Rect(x0 + (first ? ri : 0), y0, w - (first ? ri : 0) - (last ? ri : 0), thin, White(shine ? 0.24f : 0.07f));
+    };
+    const auto Caption = [&](float x0, float y0, float w, const char* label, bool enabled) {
+        if (!label || !label[0])
+            return;
+        const float lw = TextWidth(kFontSmall, label, S(2));
+        Text(kFontSmall, std::round(x0 + (w - lw) * 0.5f), std::round(y0 + (bh - LineHeight(kFontSmall)) * 0.5f), label,
+             enabled ? ink : kDim, S(2));
+    };
+    const auto Button = [&](float x0, float y0, float w, const char* label, bool on, bool enabled, bool isGreen = false) {
+        const bool hot = live && enabled && Inside(x0, y0, w, bh);
+        RoundedRect(x0, y0, w, bh, br, EdgeOf(on, hot, isGreen));
+        Fill(x0 + thin, y0 + thin, w - 2 * thin, bh - 2 * thin, true, true, ShadeOf(on, hot, hot && down, isGreen), on);
+        Caption(x0, y0, w, label, enabled);
+        return hot && pressed;
+    };
+    // Joined buttons: one outline, a hairline between them; which was pressed (-1: none).
+    const auto Segments = [&](float x0, float y0, int n, const char* const* labels, const float* widths, const bool* on,
+                              const bool* enabled) {
+        float total = 0;
+        bool anyHot = false;
+        for (int i = 0; i < n; ++i) {
+            anyHot = anyHot || (live && enabled[i] && Inside(x0 + total, y0, widths[i], bh));
+            total += widths[i];
+        }
+        RoundedRect(x0, y0, total, bh, br, EdgeOf(false, anyHot, false));
+        int clicked = -1;
+        float sx = x0;
+        for (int i = 0; i < n; ++i) {
+            const bool hot = live && enabled[i] && Inside(sx, y0, widths[i], bh);
+            const bool last = i == n - 1;
+            Fill(sx + thin, y0 + thin, widths[i] - thin - (last ? thin : 0), bh - 2 * thin, i == 0, last,
+                 ShadeOf(on[i], hot, hot && down, false), on[i]);
+            Caption(sx, y0, widths[i], labels[i], enabled[i]);
+            if (hot && pressed)
+                clicked = i;
+            sx += widths[i];
+        }
+        return clicked;
+    };
+    const auto Fit = [&](const char* label) { return std::round(TextWidth(kFontSmall, label, S(2)) + S(28)); };
+    const auto Label = [&](float x0, float y0, const char* text) {
+        Text(kFontSmall, x0, std::round(y0 + (bh - LineHeight(kFontSmall)) * 0.5f), text, groupName, S(2));
+        return x0 + TextWidth(kFontSmall, text, S(2)) + S(10);
+    };
+    const auto Divider = [&](float x0, float y0) { Rect(std::round(x0), y0 + S(7), thin, bh - S(14), White(0.10f)); };
+    const uint32_t iconColor = White(1.0f);
+
+    // Row 1: playback; the speed; the camera.
+    const float r1 = by + pad + headerH + lineH + S(2);
+    float x = bx + pad;
+    {
+        // ◀◀ (held: the game's rewind key held), ▶ / ❚❚ (lit: the main button), ▶▶ (held: fast forward).
+        const float iw = S(48), pw = S(62);
+        const char* const labels[] = { "", "", "" };
+        const float widths[] = { iw, pw, iw };
+        const bool on[] = { replayui::Holding() < 0, true, replayui::Holding() > 0 };
+        const bool enabled[] = { true, true, true };
+        const int hit = Segments(x, r1, 3, labels, widths, on, enabled);
+        if (hit == 0) {
+            bar.holdButton = -1;
+            replayui::Hold(-1);
+        } else if (hit == 1) {
+            replayui::TogglePause();
+        } else if (hit == 2) {
+            bar.holdButton = 1;
+            replayui::Hold(1);
+        }
+        const float cy = r1 + bh * 0.5f, a = S(7);
+        {
+            const float cx = x + iw * 0.5f;
+            Tri(cx, cy - a, cx, cy + a, cx - a * 1.1f, cy, iconColor);
+            Tri(cx + a * 1.1f, cy - a, cx + a * 1.1f, cy + a, cx, cy, iconColor);
+        }
+        {
+            const float cx = x + iw + pw * 0.5f, b = S(8);
+            if (replayui::Paused()) {
+                Tri(cx - b * 0.65f, cy - b, cx - b * 0.65f, cy + b, cx + b, cy, iconColor);
+            } else {
+                Rect(cx - b * 0.75f, cy - b, b * 0.55f, 2 * b, iconColor);
+                Rect(cx + b * 0.2f, cy - b, b * 0.55f, 2 * b, iconColor);
+            }
+        }
+        {
+            const float cx = x + iw + pw + iw * 0.5f;
+            Tri(cx - a * 1.1f, cy - a, cx - a * 1.1f, cy + a, cx, cy, iconColor);
+            Tri(cx, cy - a, cx, cy + a, cx + a * 1.1f, cy, iconColor);
+        }
+        x += iw + pw + iw + S(18);
+        if (bar.holdButton != 0 && (released || !down)) {
+            bar.holdButton = 0;
+            replayui::Hold(bar.holdKey);
+        }
+        Divider(x, r1);
+        x += S(18);
+        // Speed: [ - | 100% | + ]
+        x = Label(x, r1, "SPEED");
+        char speed[16];
+        const double sp = replayui::Speed();
+        if (sp >= 1.0 && std::fabs(sp - std::round(sp)) < 0.01 && sp > 1.0)
+            snprintf(speed, sizeof speed, "%dx", static_cast<int>(std::lround(sp)));
+        else
+            snprintf(speed, sizeof speed, "%d%%", static_cast<int>(std::lround(sp * 100)));
+        const float sb = S(34), spw = std::fmax(S(66), TextWidth(kFontValue, speed, 0) + S(20));
+        const char* const labels2[] = { "", "", "" };
+        const float widths2[] = { sb, spw, sb };
+        const bool on2[] = { false, false, false };
+        const bool enabled2[] = { sp > 0.11, false, sp < 7.9 };
+        const int hit2 = Segments(x, r1, 3, labels2, widths2, on2, enabled2);
+        if (hit2 == 0)
+            replayui::Slower();
+        else if (hit2 == 2)
+            replayui::Faster();
+        const float my2 = r1 + bh * 0.5f, arm = S(5), w2 = std::fmax(2.0f, S(2));
+        Rect(std::round(x + sb * 0.5f - arm), std::round(my2 - w2 * 0.5f), 2 * arm, w2, enabled2[0] ? iconColor : kDim);
+        const float px2 = x + sb + spw + sb * 0.5f;
+        Rect(std::round(px2 - arm), std::round(my2 - w2 * 0.5f), 2 * arm, w2, enabled2[2] ? iconColor : kDim);
+        Rect(std::round(px2 - w2 * 0.5f), std::round(my2 - arm), w2, 2 * arm, enabled2[2] ? iconColor : kDim);
+        Text(kFontValue, std::round(x + sb + (spw - TextWidth(kFontValue, speed, 0)) * 0.5f), std::round(r1 + (bh - LineHeight(kFontValue)) * 0.5f),
+             speed, sp != 1.0 ? kAccentHot : White(1.0f), 0);
+        x += sb + spw + sb;
+    }
+    {
+        // The camera, from the right: CHANGE VIEW (the game's own view key), then the cameras joined, then the
+        // rider before / after (when the game's keys for them are keyboard keys).
+        const bool riders = replayui::RiderKeysUsable();
+        const char* const camLabels[] = { "FREE CAM", "CHASE", "HELMET" };
+        const replayui::Camera camModes[] = { replayui::Camera::Free, replayui::Camera::Chase, replayui::Camera::Helmet };
+        float camW[3], camTotal = 0;
+        bool camOn[3];
+        const bool camEnabled[] = { true, true, true };
+        for (int i = 0; i < 3; ++i) {
+            camW[i] = Fit(camLabels[i]);
+            camTotal += camW[i];
+            camOn[i] = replayui::CameraMode() == camModes[i];
+        }
+        const float changeW = Fit("CHANGE VIEW"), riderW = S(36);
+        float total = TextWidth(kFontSmall, "CAMERA", S(2)) + S(10) + changeW + S(6) + camTotal;
+        if (riders)
+            total += S(18) + TextWidth(kFontSmall, "RIDER", S(2)) + S(10) + 2 * riderW;
+        float cx = Label(bx + barW - pad - total, r1, "CAMERA");
+        if (Button(cx, r1, changeW, "CHANGE VIEW", false, true))
+            replayui::SetCamera(replayui::Camera::Game);
+        cx += changeW + S(6);
+        const int hit = Segments(cx, r1, 3, camLabels, camW, camOn, camEnabled);
+        if (hit >= 0)
+            replayui::SetCamera(camModes[hit]);
+        cx += camTotal;
+        if (riders) {
+            cx += S(18);
+            cx = Label(cx, r1, "RIDER");
+            const char* const rl[] = { "", "" };
+            const float rw[] = { riderW, riderW };
+            const bool ron[] = { false, false }, ren[] = { true, true };
+            const int rh = Segments(cx, r1, 2, rl, rw, ron, ren);
+            if (rh == 0)
+                replayui::PreviousRider();
+            else if (rh == 1)
+                replayui::NextRider();
+            const float cy = r1 + bh * 0.5f, cs = S(5), cwid = std::fmax(1.5f, S(2));
+            Chevron(cx + riderW * 0.5f, cy, cs, 0, cwid, iconColor);
+            Chevron(cx + riderW * 1.5f, cy, cs, 1, cwid, iconColor);
+        }
+    }
+
+    // Row 2: keyframes; the field of view; green screen, view controls, hide.
+    const float r2 = r1 + rowH + rowGap;
+    x = Label(bx + pad, r2, "KEYFRAMES");
+    {
+        const bool any = !replayui::KeyframeTimes().empty();
+        const char* const kl[] = { "ADD", "DELETE", "CLEAR" };
+        const float kw[] = { Fit("ADD"), Fit("DELETE"), Fit("CLEAR") };
+        const bool kon[] = { false, false, false }, ken[] = { true, any, any };
+        const int hit = Segments(x, r2, 3, kl, kw, kon, ken);
+        if (hit == 0)
+            replayui::AddKeyframe();
+        else if (hit == 1)
+            replayui::DeleteKeyframe();
+        else if (hit == 2)
+            replayui::ClearKeyframes();
+        x += kw[0] + kw[1] + kw[2] + S(6);
+        const bool playing = replayui::KeyframesPlaying();
+        const char* playLabel = playing ? "STOP" : "PLAY";
+        const float pw = Fit(playLabel) + S(14);
+        if (Button(x, r2, pw, "", playing, true))
+            replayui::PlayKeyframes();
+        {
+            // (Its icon before its word: ▶ to play, ■ to stop.)
+            const float lw = TextWidth(kFontSmall, playLabel, S(2)), ic = S(5);
+            const float gx = std::round(x + (pw - lw - ic * 2 - S(8)) * 0.5f), cy = r2 + bh * 0.5f;
+            if (playing)
+                Rect(gx, std::round(cy - ic), 2 * ic, 2 * ic, iconColor);
+            else
+                Tri(gx, cy - ic * 1.15f, gx, cy + ic * 1.15f, gx + ic * 2, cy, iconColor);
+            Text(kFontSmall, gx + ic * 2 + S(8), std::round(r2 + (bh - LineHeight(kFontSmall)) * 0.5f), playLabel, ink, S(2));
+        }
+        x += pw + S(12);
+        // How many: a gold diamond and the count.
+        char count[16];
+        snprintf(count, sizeof count, "%zu", replayui::KeyframeTimes().size());
+        const float cy = r2 + bh * 0.5f;
+        Diamond(x + S(5), cy, S(5), any ? gold : kDim);
+        Text(kFontValue, x + S(15), std::round(r2 + (bh - LineHeight(kFontValue)) * 0.5f), count, any ? White(1.0f) : kDim, 0);
+        x += S(15) + TextWidth(kFontValue, count, 0) + S(18);
+        Divider(x, r2);
+        x += S(18);
+    }
+    // The right end first (the FOV slider takes what's between).
+    float rx = bx + barW - pad;
+    {
+        const float hw = Fit("HIDE");
+        rx -= hw;
+        if (Button(rx, r2, hw, "HIDE", false, true))
+            replayui::ToggleShown();
+        const float vw = Fit("VIEW CONTROLS");
+        rx -= vw + S(6);
+        if (Button(rx, r2, vw, "VIEW CONTROLS", false, true))
+            g_openReplayKeys = true;
+        // GREEN SCREEN with a light: green while it's on.
+        const bool gs = replayui::GreenScreen();
+        const float gw = Fit("GREEN SCREEN") + S(14);
+        rx -= gw + S(6);
+        if (Button(rx, r2, gw, "", gs, true, true))
+            replayui::SetGreenScreen(!gs);
+        {
+            const float lw = TextWidth(kFontSmall, "GREEN SCREEN", S(2));
+            const float gx = std::round(rx + (gw - lw - S(14)) * 0.5f), cy = r2 + bh * 0.5f;
+            Disc(gx + S(3), cy, S(4), gs ? White(1.0f) : Rgba(40, 200, 90, 0.85f));
+            Text(kFontSmall, gx + S(14), std::round(r2 + (bh - LineHeight(kFontSmall)) * 0.5f), "GREEN SCREEN", ink, S(2));
+        }
+        rx -= S(18);
+    }
+    {
+        // FOV  ----o----  85°
+        x = Label(x, r2, "FOV");
+        char fov[16];
+        snprintf(fov, sizeof fov, "%d\xB0", static_cast<int>(std::lround(replayui::Fov())));
+        const float valueW = TextWidth(kFontValue, "150\xB0", 0) + S(8);
+        const float sw = std::fmin(S(220), rx - x - valueW - S(12));
+        if (sw > S(60)) {
+            const float sy = r2 + bh * 0.5f;
+            const bool hot = live && Inside(x - S(6), r2, sw + S(12), bh);
+            if (pressed && hot)
+                bar.dragFov = true;
+            const double lo = 20.0, hi = 150.0;
+            if (bar.dragFov && cursor)
+                replayui::SetFov(lo + (hi - lo) * Clamp((mx - x) / sw, 0.0f, 1.0f));
+            if (bar.dragFov && (released || !down)) {
+                bar.dragFov = false;
+                replayui::CommitFov();
+            }
+            const float f = static_cast<float>(Clamp((replayui::Fov() - lo) / (hi - lo), 0.0, 1.0));
+            const float th = S(5);
+            RoundedRect(x, sy - th * 0.5f, sw, th, th * 0.5f, White(0.11f));
+            if (sw * f > th) {
+                Disc(x + th * 0.5f, sy, th * 0.5f, kAccentDeep);
+                ShadedQuad(x + th * 0.5f, sy - th * 0.5f, x + sw * f, sy + th * 0.5f, kAccentDeep, kAccentHot, kAccentHot, kAccentDeep);
+            }
+            const float knob = (hot || bar.dragFov) ? S(9) : S(7);
+            if (hot || bar.dragFov)
+                Disc(x + sw * f, sy, knob * 1.6f, Faded(kAccent, 0.16f));
+            Disc(x + sw * f, sy + S(1), knob + thin * 1.5f, Dark(0, 0, 0, 0.6f));
+            Disc(x + sw * f, sy, knob, White(1.0f));
+            Text(kFontValue, x + sw + S(14), std::round(r2 + (bh - LineHeight(kFontValue)) * 0.5f), fov, White(1.0f), 0);
+        }
+    }
+
+    // Faded in and out as a whole.
+    if (bar.alpha < 1.0f)
+        for (Vertex& v : g_batch)
+            v.color = Faded(v.color, bar.alpha);
+    DrawBatch(width, height);
+    RestoreState(saved);
+}
+
 void OverlayFrame(HDC dc)
 {
     if (!g_glLoaded) {
@@ -9102,6 +9852,7 @@ void OverlayFrame(HDC dc)
     g_gameWindow = window;
     NoteMouseActivity();
     setups::Update(window, now);  // (a setup being loaded or saved: its command typed along)
+    replayui::Frame(window, now);  // (the replay controls: the game's keys and console worked along, in a replay)
     gamelog::Poll(now);            // (the game's own log: a track reloaded, a rejoin - see gamelog.h)
     LapTimerUpdate(now);           // (timed with the menu open too)
     UpdateFullscreenWindow(window, cfg.fullscreenWindow);
@@ -9213,13 +9964,14 @@ void OverlayFrame(HDC dc)
         static const bool testNotes = GetEnvironmentVariableA("MXCAM_TEST_MENU_NOTES", nullptr, 0) > 0;
         if (testNotes && testOpen)
             g_openNotes = true;
-        if (!((menuKey && focus) || testOpen || g_openNotes)) {
+        if (!((menuKey && focus) || testOpen || g_openNotes || g_openReplayKeys)) {
             DabIndicatorFrame(window);
             RacingFlagsFrame(window, now);
             LapTimerFrame(window, now);
             SpeedometerFrame(window, now);
             StandingsFrame(window, now);
             PopupsFrame(window, now);
+            ReplayBarFrame(window, now);  // (the replay controls, in a replay the game plays)
             StartupHintFrame(window, now);  // (which key opens the menu, for a few seconds after the start)
             ClosedWarningFrame(window, now);  // (the first person mod's hotkey with the replay cameras on)
             return;
@@ -9236,6 +9988,14 @@ void OverlayFrame(HDC dc)
             ClearSearch();
             g_panel.notes = true;
             g_panel.notesPage = 0;
+        }
+        if (g_openReplayKeys) {
+            g_openReplayKeys = false;
+            ClearSearch();
+            g_panel.notes = false;
+            g_panel.skinsOpen = false;
+            g_panel.tab = kTabKeybinds;
+            g_scrollToReplayKeys = true;
         }
     } else if (g_panel.askRestart && focus && escape) {
         g_panel.askRestart = false;  // Esc on the notice: read, the menu stays open

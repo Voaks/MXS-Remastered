@@ -181,6 +181,8 @@ bool         g_followingOther = false;  // the game's camera follows a rider oth
 // growing (a replay writes none), and its replay camera seen within 20 s of the reset. Held - through the
 // game's first person view too, where the GoPro mounts film - until the next reset or the recording grows.
 bool         g_playback = false;
+double       g_rawYaw = 0, g_rawPitch = 0;  // the game's camera as last seen (GameCameraAngles)
+bool         g_haveRaw = false;
 bool         g_armed = false;          // a reset lately: a replay may be starting
 bool         g_recordingGrows = false;
 std::chrono::steady_clock::time_point g_resetAt;
@@ -660,6 +662,12 @@ Mode Update(const double view[16], double contentTime, double correction[16], do
     if (const char* over = Detect(d, right, back, pos, contentTime))
         Stop(over);
     g_camera = { QuatFromBasis(right, up, back), pos, right, up, back };
+    {  // (the game's camera's heading and elevation: the free look's start, and to see the game took an angle)
+        const Vec3 f = -back;
+        g_rawYaw = std::atan2(f.x, f.z);
+        g_rawPitch = std::asin(Clamp(f.y, -1.0, 1.0));
+        g_haveRaw = true;
+    }
 
     // (The replay cameras alone - the first person mod off - only while watching: a saved replay or a race
     // you're not in. Riding, the game's own 3rd person camera can hold the replay camera's angle a moment,
@@ -708,6 +716,31 @@ Mode Update(const double view[16], double contentTime, double correction[16], do
     const Vec3 eye = pos + (chaseEye - pos) * w;
     const Quat q = Slerp(g_camera.rot, c.rot, w);
     return g_mode = ViewCorrection(view, q, eye, correction, rotationOnly) ? Mode::Chase : Mode::Game;
+}
+
+bool GameCameraAngles(double& yaw, double& pitch)
+{
+    if (!g_haveRaw)
+        return false;
+    yaw = g_rawYaw;
+    pitch = g_rawPitch;
+    return true;
+}
+
+bool FreeLook(const double view[16], double yaw, double pitch, double correction[16], double rotationOnly[16])
+{
+    Vec3 right, up, back, pos;
+    if (!Decompose(view, right, up, back, pos))
+        return false;
+    g_camera = { QuatFromBasis(right, up, back), pos, right, up, back };  // (what the correction is from)
+    const Vec3 f = Normalize(Vec3{ std::cos(pitch) * std::sin(yaw), std::sin(pitch), std::cos(pitch) * std::cos(yaw) });
+    const Vec3 b = -f;
+    Vec3 r = Cross(WorldUp(), b);
+    if (Length(r) < 1e-6)
+        return false;
+    r = Normalize(r);
+    const Vec3 u = Cross(b, r);
+    return ViewCorrection(view, QuatFromBasis(r, u, b), pos, correction, rotationOnly);
 }
 
 void EndFrame(double contentTime, bool captured)
@@ -809,6 +842,7 @@ Mode Current() { return g_mode; }
 void SetWatching(bool watching) { g_watching = watching || g_playback; }
 void SetFollowingOther(bool other) { g_followingOther = other || g_playback; }
 bool Watching() { return g_watching; }
+bool PlayingDemo() { return g_playback; }
 
 bool FollowedRider(double world[3])
 {

@@ -71,6 +71,7 @@
 #include "overlay.h"
 #include "postfx.h"
 #include "replay.h"
+#include "replayui.h"
 #include "terrain.h"
 #include "texfilter.h"
 #include "tilled.h"
@@ -721,7 +722,7 @@ bool LookOnly(const Config& cfg) { return (!cfg.enabled || StandsDown(cfg)) && c
 // their own setting, the first person mod off).
 bool Correcting(const Config& cfg)
 {
-    return (cfg.enabled && !StandsDown(cfg)) || LookOnly(cfg) || cfg.replayCameras || cfg.replayThirdLock;
+    return (cfg.enabled && !StandsDown(cfg)) || LookOnly(cfg) || cfg.replayCameras || cfg.replayThirdLock || replayui::FreeLookOn();
 }
 
 // A rotation-only view drawn before the camera is known this frame: if it is the closest yet to
@@ -731,7 +732,7 @@ void ConsiderSkyRotation(const double view[16])
 {
     if (g_camera.capturedThisFrame || !g_camera.haveCorrection)
         return;
-    const bool replay = replay::Corrects(replay::Current());
+    const bool replay = replay::Corrects(replay::Current()) || replayui::FreeLookOn();
     const bool lookOnly = !replay && LookOnly(GetConfig());
     const double angle = replay ? replay::AngleToCameraDeg(view)
                        : lookOnly ? camera::LookOnlyAngleToLastDeg(view) : camera::AngleToLastCameraDeg(view);
@@ -839,9 +840,19 @@ const GLfloat* CorrectModelview(GLuint program, GLint location, GLsizei count, G
         replay::SetRecordingGrows(gamelog::RecordingGrows());  // (a replay the game plays: it writes no recording)
         replay::SetWatching(testWatching || gamertags::Watching());
         replay::SetFollowingOther(testWatching || postfx::FollowingOtherRider());
-        if (cfg.replayCameras || cfg.replayThirdLock || cfg.enabled)
+        if (cfg.replayCameras || cfg.replayThirdLock || cfg.enabled || cfg.replayControls)
             replayMode = replay::Update(view, camera::ContentTime(), g_camera.correction, g_camera.rotationOnly);
-        if (replayMode != replay::Mode::Off) {
+        double lookYaw = 0, lookPitch = 0;
+        if (replayui::FreeLookAngles(lookYaw, lookPitch)) {
+            // The replay's free camera aimed with the mouse (replayui): the view turned to that aim.
+            g_camera.haveCorrection = replay::FreeLook(view, lookYaw, lookPitch, g_camera.correction, g_camera.rotationOnly);
+            if (g_camera.haveCorrection) {
+                NoteCorrectedCamera(view);
+                g_ground.awayDeg = LookAwayDeg(view);
+                g_terrain.lookingAway = g_ground.awayDeg > kLookAwayFillDeg;
+            }
+            DumpCall("^ CAMERA  replay free look: heading %.1f, elevation %.1f deg", lookYaw * 57.29578, lookPitch * 57.29578);
+        } else if (replayMode != replay::Mode::Off) {
             // A replay: the helmet cam and the bike tracker sit it out.
             if (replayBefore == replay::Mode::Off)
                 bike::Reset();
@@ -3052,6 +3063,7 @@ constexpr char kMudVertexDecl[] =
     "uniform highp vec3 u_mx_flwind;\n"   // the wind over your rider (unit; its model, as posed)
     "uniform highp vec3 u_mx_flarm[4];\n" // at rest: the left shoulder, elbow, the right shoulder, elbow
     "uniform highp float u_mx_flh;\n"     // 1: the torso bone is hidden (Hide torso & head)
+    "uniform highp float u_mx_flf;\n"     // 1: the jersey fitted (Jersey fit, untucked): tight but for its loose hem; 0 baggy
     "uniform highp vec4 u_mx_flu;\n"      // untucked jersey: how far out (0: tucked; only on the jersey's piece), its hem at rest, the band that hangs, the units a metre
     "uniform highp vec4 u_mx_flr;\n"      // the jersey on the gear's texture: its box (u, v low; u, v high) - the pants and the rest outside it
     "uniform highp vec4 u_mx_flk;\n"      // untucked jersey: the thighs' bones (left hip, knee, right hip, knee: their joints, posed, are u_bone_t)
@@ -3067,8 +3079,21 @@ constexpr char kUntuckVertexApply[] =
     "\tif (u_mx_flu.x > 0.0) {\n"
     "\t\tint mx_tb = int(u_mx_flb.w + 0.5);\n"
     "\t\tmx_inj = step(u_mx_flr.x, vattr_texcoord.x) * step(vattr_texcoord.x, u_mx_flr.z) * step(u_mx_flr.y, vattr_texcoord.y) * step(vattr_texcoord.y, u_mx_flr.w);\n"
+    // (Each point's row in the table (u_mx_flwt): a layer under the jersey's outside - a shirt worn under it, on the same
+    // part of the texture - marked (bone -1): left as the game has it, tucked in under the one let out over it.)
+    "\t\thighp vec4 mx_ab = vec4(0.0), mx_aw = vec4(0.0);\n"
+    "\t\tif (mx_inj > 0.0 && u_mx_flq.y > 0.5) {\n"
+    "\t\t\tmx_ab = texelFetch(u_mx_flwt, ivec2((gl_VertexID % 128) * 2, gl_VertexID / 128), 0);\n"
+    "\t\t\tmx_aw = texelFetch(u_mx_flwt, ivec2((gl_VertexID % 128) * 2 + 1, gl_VertexID / 128), 0);\n"
+    "\t\t\tif (mx_ab.x < -0.5)\n"
+    "\t\t\t\tmx_inj = 0.0;\n"
+    "\t\t}\n"
     "\t\tmx_hem = mx_inj * (1.0 - smoothstep(u_mx_flu.y, u_mx_flu.y + u_mx_flu.z, vattr_position.y));\n"
-    "\t\tif (mx_hem > 0.0) {\n"
+    // (The drop eased in over a taller band than the rest: the same 10 cm down at the hem, the cloth above it drawn
+    // down less and less - over the band alone the texture there went to twice its length; the user: "the texture
+    // is being stretched a lot")
+    "\t\tfloat mx_drop = mx_inj * (1.0 - smoothstep(u_mx_flu.y, u_mx_flu.y + 2.2 * u_mx_flu.z, vattr_position.y));\n"
+    "\t\tif (mx_drop > 0.0) {\n"
     "\t\t\thighp vec3 mx_c = vattr_position - u_bone_c[mx_tb];\n"
     "\t\t\thighp vec2 mx_rd = vec2(mx_c.x, mx_c.z);\n"
     "\t\t\tmx_rd = dot(mx_rd, mx_rd) > 1e-8 ? normalize(mx_rd) : vec2(0.0);\n"
@@ -3078,19 +3103,14 @@ constexpr char kUntuckVertexApply[] =
     // out like a skirt - the user: "flared out a bit too much on the sides")
     "\t\t\tfloat mx_side = mx_rd.x * mx_rd.x;\n"
     "\t\t\thighp vec3 mx_off = vec3(mx_rd.x, 0.0, mx_rd.y) * (0.05 * (1.0 - 0.5 * mx_side) * mx_hem * mx_hem)\n"
-    "\t\t\t                  - vec3(0.0, 0.10 * (1.0 - 0.3 * mx_side) * mx_hem * mx_uneven, 0.0);\n"
+    "\t\t\t                  - vec3(0.0, 0.10 * (1.0 - 0.3 * mx_side) * mx_drop * mx_uneven, 0.0);\n"
     "\t\t\tmx_off *= u_mx_flu.x * u_mx_flu.w;\n"
     "\t\t\thighp vec3 mx_torsoq = sum_v + u_bone_r[mx_tb] * mx_off;\n"
     // (The band let down, carried by the bones the pants under it go by (their weights there: u_mx_flwt, made
     // once from the gear - JerseyPiece): seated, the hips and the tops of the thighs bend between the torso and
     // the legs, and a band carried by the torso alone went into them. The user: "glitching through the legs".)
-    "\t\t\thighp vec4 mx_ab = vec4(0.0), mx_aw = vec4(0.0);\n"
-    "\t\t\tif (u_mx_flq.y > 0.5) {\n"
-    "\t\t\t\tmx_ab = texelFetch(u_mx_flwt, ivec2((gl_VertexID % 128) * 2, gl_VertexID / 128), 0);\n"
-    "\t\t\t\tmx_aw = texelFetch(u_mx_flwt, ivec2((gl_VertexID % 128) * 2 + 1, gl_VertexID / 128), 0);\n"
-    "\t\t\t}\n"
     "\t\t\tfloat mx_ws = mx_aw.x + mx_aw.y + mx_aw.z + mx_aw.w;\n"
-    "\t\t\tif (mx_ws > 0.5) {\n"
+    "\t\t\tif (mx_ws > 0.5 && mx_hem > 0.0) {\n"
     "\t\t\t\thighp vec3 mx_q = vattr_position + mx_off, mx_pq = vec3(0.0), mx_pn = vec3(0.0);\n"
     "\t\t\t\tfor (int mx_j = 0; mx_j < 4; mx_j++) {\n"
     "\t\t\t\t\tint mx_b = int(mx_ab[mx_j] + 0.5);\n"
@@ -3141,6 +3161,12 @@ constexpr char kFlowVertexApply[] =
     "\t\t}\n"
     "\t\tfloat mx_sleeve = mx_slv * mix(1.0, 0.55, smoothstep(0.8, 1.6, mx_st));\n"
     "\t\tfloat mx_amt = u_mx_fl.x * u_mx_fl.z * max(mx_tor, mx_sleeve) * mx_keep * (1.0 + 1.2 * u_mx_flu.x * mx_hem);\n"
+    // (FITTED: the jersey tight to the body moves a third as much, the hem hanging out over the pants half as much
+    // again - the part let out, and as far as it's out (WORKS LOOSE). BAGGY: as it was.)
+    "\t\tif (u_mx_flf > 0.0) {\n"
+    "\t\t\tfloat mx_loose = mx_inj * min(u_mx_flu.x, 1.0) * (1.0 - smoothstep(u_mx_flu.y + 0.6 * u_mx_flu.z, u_mx_flu.y + 1.6 * u_mx_flu.z, mx_r.y));\n"
+    "\t\t\tmx_amt *= mix(1.0, mix(0.35, 1.5, mx_loose), u_mx_flf);\n"
+    "\t\t}\n"
     "\t\tif (mx_amt > 0.0) {\n"
     "\t\t\thighp vec3 mx_n = normalize(sum_n);\n"
     "\t\t\thighp vec3 mx_w = u_mx_flwind;\n"
@@ -7548,7 +7574,7 @@ bool OwnHelmetDraw(const DrawCall& draw)
 // up smoothly (a time times a changing rate would jump).
 struct FlowProgram {
     bool  looked = false;
-    GLint params = -1, body = -1, wind = -1, arm = -1, hidden = -1, untuck = -1, untuckRect = -1, thighBones = -1, thighReach = -1, attach = -1;
+    GLint params = -1, body = -1, wind = -1, arm = -1, hidden = -1, fit = -1, untuck = -1, untuckRect = -1, thighBones = -1, thighReach = -1, attach = -1;
     bool  attachUnitSet = false;
     bool  on = false;
     bool  untuckOn = false;  // u_mx_flu as it holds: out (the jersey's piece last drawn) or not
@@ -7623,7 +7649,7 @@ bool JerseyPiece(const DrawCall& draw, const GLfloat leg[4], const GLfloat arm[4
         const auto posAt = posLoc >= 0 ? g_vaoAttribs.find(static_cast<unsigned long long>(g_vao) << 4 | static_cast<unsigned>(posLoc)) : g_vaoAttribs.end();
         const auto uvAt = uvLoc >= 0 ? g_vaoAttribs.find(static_cast<unsigned long long>(g_vao) << 4 | static_cast<unsigned>(uvLoc)) : g_vaoAttribs.end();
         const char* why = nullptr;
-        int parts = 0, chosenCount = 0, mixed = 0;
+        int parts = 0, chosenCount = 0, mixed = 0, layers = 0;
         if (!body)
             why = "not the body";
         else if (draw.mode != GL_TRIANGLES)
@@ -7720,7 +7746,30 @@ bool JerseyPiece(const DrawCall& draw, const GLfloat leg[4], const GLfloat arm[4
                     const Part& j = boxes[chosen];
                     chosenCount = j.count;
                     piece.jersey = true;
-                    piece.hem = j.lo[1];
+                    // (Its layers: a gear can wear a shirt over the jersey - "2026 Flannel": the plain jersey and a copy a
+                    // little bigger over it, on the same part of the texture. The one under, untouched by the shader, came
+                    // through the one over - the user: "the flannel skins look a little weird at the bottom"; let down alike,
+                    // it still did at the back (their bottoms aren't the same shape). So: the outside one - the lowest - let
+                    // out, the ones under it left as the game has them (marked in the table), tucked in under it.)
+                    std::unordered_set<int> jersey{ chosen };
+                    const auto Overlap = [](float aLo, float aHi, float bLo, float bHi) {
+                        const float shared = std::min(aHi, bHi) - std::max(aLo, bLo);
+                        return shared / std::max(1e-6f, std::min(aHi - aLo, bHi - bLo));
+                    };
+                    for (auto& kv : boxes) {
+                        Part& o = kv.second;
+                        if (kv.first != chosen && Jersey(o.lo, o.hi) && o.count * 2 >= j.count &&
+                            Overlap(o.uvLo[0], o.uvHi[0], j.uvLo[0], j.uvHi[0]) > 0.8f && Overlap(o.uvLo[1], o.uvHi[1], j.uvLo[1], j.uvHi[1]) > 0.8f &&
+                            Overlap(o.lo[1], o.hi[1], j.lo[1], j.hi[1]) > 0.8f)
+                            jersey.insert(kv.first);
+                    }
+                    layers = static_cast<int>(jersey.size());
+                    const auto IsJersey = [&](unsigned i) { return jersey.count(Find(static_cast<int>(i))) != 0; };
+                    int outside = chosen;
+                    for (int k : jersey)
+                        if (boxes[k].lo[1] < boxes[outside].lo[1])
+                            outside = k;
+                    piece.hem = boxes[outside].lo[1];
                     const float pad = 0.002f;
                     piece.uv[0] = j.uvLo[0] - pad;
                     piece.uv[1] = j.uvLo[1] - pad;
@@ -7728,7 +7777,7 @@ bool JerseyPiece(const DrawCall& draw, const GLfloat leg[4], const GLfloat arm[4
                     piece.uv[3] = j.uvHi[1] + pad;
                     // (Other parts' points near the hem inside the jersey's texture box would move with it: counted.)
                     for (unsigned i = 0; i <= most; ++i) {
-                        if (parent[i] < 0 || Find(static_cast<int>(i)) == chosen)
+                        if (parent[i] < 0 || IsJersey(i))
                             continue;
                         float p[3], t[2];
                         Read(i, p, t);
@@ -7741,7 +7790,7 @@ bool JerseyPiece(const DrawCall& draw, const GLfloat leg[4], const GLfloat arm[4
                     // them within it - not a pocket or the crotch's bulge. The test gear's: ~10-11 cm).
                     std::vector<float> reach;
                     for (unsigned i = 0; i <= most; ++i) {
-                        if (parent[i] < 0 || Find(static_cast<int>(i)) == chosen)
+                        if (parent[i] < 0 || IsJersey(i))
                             continue;
                         float p[3], t[2];
                         Read(i, p, t);
@@ -7835,7 +7884,7 @@ bool JerseyPiece(const DrawCall& draw, const GLfloat leg[4], const GLfloat arm[4
                         struct PantsPoint { float p[3]; float bones[4]; float weights[4]; };
                         std::vector<PantsPoint> pants;
                         for (unsigned i = 0; i <= most; ++i) {
-                            if (parent[i] < 0 || Find(static_cast<int>(i)) == chosen)
+                            if (parent[i] < 0 || IsJersey(i))
                                 continue;
                             PantsPoint q;
                             float t[2];
@@ -7848,11 +7897,17 @@ bool JerseyPiece(const DrawCall& draw, const GLfloat leg[4], const GLfloat arm[4
                         }
                         const int rows = static_cast<int>(most / 128) + 1;
                         std::vector<float> table(static_cast<size_t>(rows) * 256 * 4, 0.0f);
-                        int given = 0;
+                        int given = 0, under = 0;
                         const float down = static_cast<float>(0.10 * metre);
                         for (unsigned i = 0; i <= most && pants.size() >= 4; ++i) {
-                            if (parent[i] < 0 || Find(static_cast<int>(i)) != chosen)
+                            if (parent[i] < 0 || !IsJersey(i))
                                 continue;
+                            if (Find(static_cast<int>(i)) != outside) {  // (a layer under it: left alone - bone -1)
+                                float* texel = table.data() + ((static_cast<size_t>(i / 128) * 256) + (i % 128) * 2) * 4;
+                                texel[0] = -1.0f;
+                                ++under;
+                                continue;
+                            }
                             float j[3], t[2];
                             Read(i, j, t);
                             if (j[1] > piece.hem + 0.34f * torsoLen)
@@ -7934,7 +7989,7 @@ bool JerseyPiece(const DrawCall& draw, const GLfloat leg[4], const GLfloat arm[4
                             }
                             ++given;
                         }
-                        if (given > 0) {
+                        if (given > 0 || under > 0) {
                             using PFN_GenTextures = void(APIENTRY*)(GLsizei, GLuint*);
                             using PFN_TexImage2D = void(APIENTRY*)(GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, const void*);
                             using PFN_TexParameteri = void(APIENTRY*)(GLenum, GLenum, GLint);
@@ -7954,8 +8009,8 @@ bool JerseyPiece(const DrawCall& draw, const GLfloat leg[4], const GLfloat arm[4
                                 piece.attach = texture;
                             }
                         }
-                        Log("untucked jersey: %d of the band's points carried as the pants under them (%zu pants points; %s)%s", given,
-                            pants.size(), layout, piece.attach ? "" : ": not made");
+                        Log("untucked jersey: %d of the band's points carried as the pants under them, %d of layers under the jersey's "
+                            "outside left alone (%zu pants points; %s)%s", given, under, pants.size(), layout, piece.attach ? "" : ": not made");
                     } else {
                         Log("untucked jersey: the pants' bones and weights couldn't be read (at %d and %d: %s): the band carried by the torso",
                             bonesLoc, weightsLoc, layout);
@@ -7969,10 +8024,10 @@ bool JerseyPiece(const DrawCall& draw, const GLfloat leg[4], const GLfloat arm[4
         if (told < 24) {
             ++told;
             if (piece.jersey)
-                Log("untucked jersey: your rider's piece (vertex array %u, %d indices, %d parts) carries the jersey: %d points, its hem %.2f "
+                Log("untucked jersey: your rider's piece (vertex array %u, %d indices, %d parts) carries the jersey: %d points%s, its hem %.2f "
                     "high at rest (hips %.2f), on the texture %.3f..%.3f across, %.3f..%.3f down; the thighs %.2f out from their bones%s",
-                    g_vao, draw.count, parts, chosenCount, piece.hem, hipY, piece.uv[0], piece.uv[2], piece.uv[1], piece.uv[3], piece.thigh,
-                    mixed ? " - some points of other parts there too" : "");
+                    g_vao, draw.count, parts, chosenCount, layers > 1 ? " (in layers: all let down alike)" : "", piece.hem, hipY, piece.uv[0],
+                    piece.uv[2], piece.uv[1], piece.uv[3], piece.thigh, mixed ? " - some points of other parts there too" : "");
             else
                 Log("untucked jersey: your rider's piece (vertex array %u, %d indices) at rest %.2f..%.2f high, %.2f..%.2f across: %s",
                     g_vao, draw.count, b->lo[1], b->hi[1], b->lo[0], b->hi[0], why ? why : "not the jersey");
@@ -8000,6 +8055,7 @@ void SetJerseyFlow(const SkinnedProgram& skin, bool complete, const DrawCall& dr
                 if (p.arm < 0)
                     p.arm = real_glGetUniformLocation(g_program, "u_mx_flarm[0]");
                 p.hidden = real_glGetUniformLocation(g_program, "u_mx_flh");
+                p.fit = real_glGetUniformLocation(g_program, "u_mx_flf");
                 p.untuck = real_glGetUniformLocation(g_program, "u_mx_flu");
                 p.untuckRect = real_glGetUniformLocation(g_program, "u_mx_flr");
                 p.thighBones = real_glGetUniformLocation(g_program, "u_mx_flk");
@@ -8211,6 +8267,8 @@ void SetJerseyFlow(const SkinnedProgram& skin, bool complete, const DrawCall& dr
                     real_glUniform3fv(p.arm, 4, rest);
                     if (p.hidden >= 0)
                         real_glUniform1f(p.hidden, hide ? 1.0f : 0.0f);
+                    if (p.fit >= 0)  // (Jersey fit: only with the jersey untucked or working loose)
+                        real_glUniform1f(p.fit, cfg.jerseyUntuck > 0 && cfg.jerseyFit == 1 ? 1.0f : 0.0f);
                     on = true;
                     // The untucked jersey: on its piece alone (the pants and the rest stay as they are).
                     const double untuck = cfg.jerseyUntuck == 1 ? 1.0 : cfg.jerseyUntuck == 2 ? g_untuck.amount : 0.0;
@@ -10851,8 +10909,76 @@ void NoteGroundLight()
     }
 }
 
+// Green screen (replayui.h): the picture cleared to pure green before the frame's first draw (the window's
+// own framebuffer only; the clear colour, colour mask and scissor put back as they were).
+void GreenScreenClear()
+{
+    static unsigned clearedFrame = ~0u;
+    if (clearedFrame == g_frameNumber)
+        return;
+    using GetIntegerv = decltype(&::glGetIntegerv);
+    using GetFloatv = decltype(&::glGetFloatv);
+    using GetBooleanv = decltype(&::glGetBooleanv);
+    using ClearColor = decltype(&::glClearColor);
+    using Clear = decltype(&::glClear);
+    using ColorMask = decltype(&::glColorMask);
+    using IsEnabled = decltype(&::glIsEnabled);
+    static const auto getInt = reinterpret_cast<GetIntegerv>(GetRealGLFunction("glGetIntegerv"));
+    static const auto getFloat = reinterpret_cast<GetFloatv>(GetRealGLFunction("glGetFloatv"));
+    static const auto getBool = reinterpret_cast<GetBooleanv>(GetRealGLFunction("glGetBooleanv"));
+    static const auto clearColor = reinterpret_cast<ClearColor>(GetRealGLFunction("glClearColor"));
+    static const auto clear = reinterpret_cast<Clear>(GetRealGLFunction("glClear"));
+    static const auto colorMask = reinterpret_cast<ColorMask>(GetRealGLFunction("glColorMask"));
+    static const auto isEnabled = reinterpret_cast<IsEnabled>(GetRealGLFunction("glIsEnabled"));
+    static const PFN_EnableDisable enable = reinterpret_cast<PFN_EnableDisable>(GetRealGLFunction("glEnable"));
+    static const PFN_EnableDisable disable = reinterpret_cast<PFN_EnableDisable>(GetRealGLFunction("glDisable"));
+    if (!getInt || !getFloat || !getBool || !clearColor || !clear || !colorMask || !isEnabled || !enable || !disable)
+        return;
+    GLint framebuffer = 0;
+    getInt(0x8CA6 /* GL_DRAW_FRAMEBUFFER_BINDING */, &framebuffer);
+    if (framebuffer != 0)
+        return;  // (not the picture: a draw of the game's into a texture)
+    clearedFrame = g_frameNumber;
+    GLfloat was[4] = {};
+    GLboolean mask[4] = {};
+    getFloat(GL_COLOR_CLEAR_VALUE, was);
+    getBool(GL_COLOR_WRITEMASK, mask);
+    const GLboolean scissor = isEnabled(GL_SCISSOR_TEST);
+    if (scissor)
+        disable(GL_SCISSOR_TEST);
+    colorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    clearColor(0.0f, 1.0f, 0.0f, 1.0f);
+    clear(GL_COLOR_BUFFER_BIT);
+    clearColor(was[0], was[1], was[2], was[3]);
+    colorMask(mask[0], mask[1], mask[2], mask[3]);
+    if (scissor)
+        enable(GL_SCISSOR_TEST);
+}
+
+// Green screen: a draw kept only if it's a rider (drawn with bones) or a bike's part (BikeOrRiderDraw).
+bool GreenScreenKeeps(const DrawCall& draw)
+{
+    if (g_terrain.isTerrain)
+        return false;
+    if (const SkinnedProgram* skin = FindSkinned(g_program))
+        if (skin->bones != 0)
+            return true;
+    const auto mv = g_programModelview.find(g_program);
+    const bool scene3d = mv != g_programModelview.end() && mv->second.frame == g_frameNumber && mv->second.kind == ModelviewKind::Scene &&
+                         !mv->second.transposed && HasTranslation(mv->second.uploaded);
+    return scene3d && BikeOrRiderDraw(draw, mv->second);
+}
+
 bool NoteDrawInner(const DrawCall& draw, bool timed)
 {
+    if (replayui::GreenScreenNow()) {
+        GreenScreenClear();
+        if (!GreenScreenKeeps(draw)) {
+            if (IsDumping())
+                DumpCall("^ SKIPPED  green screen: not a bike or a rider");
+            return false;
+        }
+    }
     // (For the trace: every 8th draw's own parts timed - snapshots, checks, bones, wheels, shadow,
     // dirt, wet - each counted 8 times over; see postfx::NoteDrawParts.)
     LARGE_INTEGER partAt = {};
@@ -11032,7 +11158,7 @@ bool EndShaderFrame()
     // stop the detection every frame, and a replay was never found.)
     const Config& endCfg = GetConfig();
     replay::EndFrame(camera::ContentTime(),
-                     captured && (endCfg.enabled || endCfg.replayCameras || endCfg.replayThirdLock));
+                     captured && (endCfg.enabled || endCfg.replayCameras || endCfg.replayThirdLock || endCfg.replayControls));
     if (g_flagReportFrame != 0 && g_flagReportFrame == g_frameNumber)
         WriteFlagReport();
     camera::FrameTick();

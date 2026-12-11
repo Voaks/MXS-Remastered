@@ -109,6 +109,7 @@
     <ClCompile Include="src\stadiumlights.cpp" />
     <ClCompile Include="src\standings.cpp" />
     <ClCompile Include="src\replayfeed.cpp" />
+    <ClCompile Include="src\replayui.cpp" />
     <ClCompile Include="src\gamepad.cpp" />
     <ClCompile Include="src\lobby_wheels.cpp" />
     <ClCompile Include="src\hooks.cpp" />
@@ -145,6 +146,7 @@
     <ClInclude Include="src\stadiumlights.h" />
     <ClInclude Include="src\standings.h" />
     <ClInclude Include="src\replayfeed.h" />
+    <ClInclude Include="src\replayui.h" />
     <ClInclude Include="src\gamepad.h" />
     <ClInclude Include="src\lobby_wheels.h" />
     <ClInclude Include="src\hooks.h" />

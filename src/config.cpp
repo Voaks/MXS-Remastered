@@ -332,6 +332,7 @@ std::vector<TunableValue> Tunables(const Config& c)
         { L"Neck",      L"AccelFilterHz",        c.accelFilterHz },
         { L"Replay",    L"GoProCameras",         c.replayCameras ? 1.0 : 0.0 },
         { L"Replay",    L"ThirdPersonLock",      c.replayThirdLock ? 1.0 : 0.0 },
+        { L"Replay",    L"Controls",             c.replayControls ? 1.0 : 0.0 },
         { L"Replay",    L"GoProMount",           static_cast<double>(c.replayMount) },
         { L"Replay",    L"Distance",             c.replayDistance },
         { L"Replay",    L"Height",               c.replayHeight },
@@ -376,6 +377,7 @@ std::vector<TunableValue> Tunables(const Config& c)
         { L"Graphics",  L"JerseyFlow",           c.jerseyFlow },
         { L"Graphics",  L"JerseyUntuck",         static_cast<double>(c.jerseyUntuck) },
         { L"Graphics",  L"JerseyLooseMinutes",   c.jerseyLooseMinutes },
+        { L"Graphics",  L"JerseyFit",            static_cast<double>(c.jerseyFit) },
         { L"Graphics",  L"ShadowSoftness",       c.shadowSoftness },
         { L"Graphics",  L"Headlight",            c.headlight },
         { L"Graphics",  L"HeadlightBeamDeg",     c.headlightBeamDeg },
@@ -503,6 +505,16 @@ bool SaveConfig()
         { L"General",  L"MenuKey",   g_config.menuKey },
         { L"General",  L"ToggleKey", g_config.toggleKey },
         { L"Graphics", L"ToggleKey", g_config.shaderToggleKey },
+        { L"Replay",   L"HideKey",       g_config.replayHideKey },
+        { L"Replay",   L"PlayKey",       g_config.replayPlayKey },
+        { L"Replay",   L"BackKey",       g_config.replayBackKey },
+        { L"Replay",   L"ForwardKey",    g_config.replayForwardKey },
+        { L"Replay",   L"SlowerKey",     g_config.replaySlowerKey },
+        { L"Replay",   L"FasterKey",     g_config.replayFasterKey },
+        { L"Replay",   L"FreeCamKey",    g_config.replayFreeCamKey },
+        { L"Replay",   L"AddKeyframeKey", g_config.replayAddKeyKey },
+        { L"Replay",   L"PlayKeyframesKey", g_config.replayPlayKeysKey },
+        { L"Replay",   L"GreenScreenKey", g_config.replayGreenKey },
     };
     for (const auto& k : keys) {
         wchar_t text[16];
@@ -607,6 +619,7 @@ void CopyTunables(const Config& from, Config& to)
     to.accelFilterHz        = from.accelFilterHz;
     to.replayCameras        = from.replayCameras;
     to.replayThirdLock      = from.replayThirdLock;
+    to.replayControls       = from.replayControls;
     to.replayMount          = from.replayMount;
     to.replayDistance       = from.replayDistance;
     to.replayHeight         = from.replayHeight;
@@ -652,6 +665,7 @@ void CopyTunables(const Config& from, Config& to)
     to.jerseyFlow           = from.jerseyFlow;
     to.jerseyUntuck         = from.jerseyUntuck;
     to.jerseyLooseMinutes   = from.jerseyLooseMinutes;
+    to.jerseyFit            = from.jerseyFit;
     to.shadowMapSize        = from.shadowMapSize;
     to.headlight            = from.headlight;
     to.headlightBeamDeg     = from.headlightBeamDeg;
@@ -1006,6 +1020,17 @@ Config ParseConfig(const Config& base)
     c.replayThirdLock = ReadInt(L"Replay", L"ThirdPersonLock", oldView >= 0 ? (oldOn && oldView == 0) : oldCamera == 1) != 0;
     c.replayCameras   = oldOn && oldView != 0 && (oldView >= 0 || oldCamera != 1);
     c.replayCameras   = ReadInt(L"Replay", L"GoProCameras", c.replayCameras ? 1 : 0) != 0;
+    c.replayControls  = ReadInt(L"Replay", L"Controls", c.replayControls ? 1 : 0) != 0;
+    c.replayHideKey     = ReadInt(L"Replay", L"HideKey", c.replayHideKey);
+    c.replayPlayKey     = ReadInt(L"Replay", L"PlayKey", c.replayPlayKey);
+    c.replayBackKey     = ReadInt(L"Replay", L"BackKey", c.replayBackKey);
+    c.replayForwardKey  = ReadInt(L"Replay", L"ForwardKey", c.replayForwardKey);
+    c.replaySlowerKey   = ReadInt(L"Replay", L"SlowerKey", c.replaySlowerKey);
+    c.replayFasterKey   = ReadInt(L"Replay", L"FasterKey", c.replayFasterKey);
+    c.replayFreeCamKey  = ReadInt(L"Replay", L"FreeCamKey", c.replayFreeCamKey);
+    c.replayAddKeyKey   = ReadInt(L"Replay", L"AddKeyframeKey", c.replayAddKeyKey);
+    c.replayPlayKeysKey = ReadInt(L"Replay", L"PlayKeyframesKey", c.replayPlayKeysKey);
+    c.replayGreenKey    = ReadInt(L"Replay", L"GreenScreenKey", c.replayGreenKey);
     c.replayMount     = ReadInt(L"Replay", L"GoProMount", oldView >= 1 ? oldView - 1 : oldMount);
     c.replayDistance = ReadDouble(L"Replay", L"Distance", c.replayDistance);
     c.replayHeight   = ReadDouble(L"Replay", L"Height", c.replayHeight);
@@ -1052,6 +1077,7 @@ Config ParseConfig(const Config& base)
     c.jerseyFlow       = Clamp(ReadDouble(L"Graphics", L"JerseyFlow", c.jerseyFlow), 0.0, 1.0);
     c.jerseyUntuck     = Clamp(ReadInt(L"Graphics", L"JerseyUntuck", c.jerseyUntuck), 0, 2);
     c.jerseyLooseMinutes = Clamp(ReadDouble(L"Graphics", L"JerseyLooseMinutes", c.jerseyLooseMinutes), 1.0, 30.0);
+    c.jerseyFit        = Clamp(ReadInt(L"Graphics", L"JerseyFit", c.jerseyFit), 0, 1);
     c.shadowMap        = ReadInt(L"Graphics", L"ShadowMap", c.shadowMap) != 0;
     // Shadow distance in real metres (ShadowDistanceM). The old ShadowDistance was used in the
     // game's own unit, feet, though it said metres: read as that, so it covers what it did.
@@ -1258,6 +1284,7 @@ Config ParseConfig(const Config& base)
     c.dirtShade            = Clamp(c.dirtShade, 0, 2);
     c.jerseyUntuck         = Clamp(c.jerseyUntuck, 0, 2);
     c.jerseyLooseMinutes   = Clamp(c.jerseyLooseMinutes, 1.0, 30.0);
+    c.jerseyFit            = Clamp(c.jerseyFit, 0, 1);
     c.keepViewMethod       = Clamp(c.keepViewMethod, 0, 1);
     c.headlight            = Clamp(c.headlight, 0.0, 1.0);
     c.headlightBeamDeg     = Clamp(c.headlightBeamDeg, 5.0, 90.0);

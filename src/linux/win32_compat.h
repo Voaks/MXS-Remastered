@@ -367,6 +367,7 @@ HWND GetForegroundWindow();
 DWORD GetWindowThreadProcessId(HWND window, LPDWORD process);
 BOOL GetClientRect(HWND window, RECT* rect);
 BOOL GetCursorPos(POINT* point);
+BOOL SetCursorPos(int x, int y);
 BOOL ScreenToClient(HWND window, POINT* point);
 BOOL IsWindow(HWND window);
 

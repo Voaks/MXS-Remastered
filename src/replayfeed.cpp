@@ -14,6 +14,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <atomic>
 #include <map>
 #include <mutex>
 #include <vector>
@@ -243,34 +244,53 @@ bool Load(Playing& p, const std::wstring& path)
 
 // How far the riders drawn are from where the recording has its riders at tick (mean of each one's nearest,
 // game units, each counted 15 at most: one off the file - a rider who left - doesn't spoil it).
+// Only the best placed of the riders drawn count, as many as the recording has riding then: riders drawn that
+// aren't in it at all - a track's own figures (an SX track's flaggers, drawn as riders are) - don't spoil it.
+// (A practice replay - one rider - with two flaggers drawn: every moment cost 10 or more, and it was never found.)
 double Cost(const Playing& p, double tick, const std::vector<float>& drawn, double world)
 {
-    if (drawn.empty())
+    if (drawn.size() < 2)
         return 1e9;
-    double sum = 0;
-    for (size_t i = 0; i + 1 < drawn.size(); i += 2) {
-        double nearest = 15.0;
+    double nearest[32];
+    int count = 0, riding = 0;
+    for (const std::vector<Where>& path : p.riders)
+        if (!path.empty() && path.front().tick <= tick + 64 && path.back().tick + 64 >= tick)
+            ++riding;
+    if (riding == 0)
+        return 1e9;
+    for (size_t i = 0; i + 1 < drawn.size() && count < 32; i += 2) {
+        double n = 15.0;
         for (const std::vector<Where>& path : p.riders) {
             if (path.empty() || path.front().tick > tick + 64 || path.back().tick + 64 < tick)
                 continue;
             const auto it = std::lower_bound(path.begin(), path.end(), tick, [](const Where& w, double t) { return w.tick < t; });
             const Where& w = it == path.end() ? path.back() : *it;
             const double dx = w.x * world - drawn[i], dz = w.z * world - drawn[i + 1];
-            nearest = std::min(nearest, std::sqrt(dx * dx + dz * dz));
+            n = std::min(n, std::sqrt(dx * dx + dz * dz));
         }
-        sum += nearest;
+        nearest[count++] = n;
     }
-    return sum / static_cast<double>(drawn.size() / 2);
+    const int used = std::min(count, riding);
+    std::partial_sort(nearest, nearest + used, nearest + count);
+    double sum = 0;
+    for (int k = 0; k < used; ++k)
+        sum += nearest[k];
+    return sum / used;
 }
 
 // The tick (from..to, every step) whose riders are where the ones drawn are, and how near (its cost).
-double Search(const Playing& p, double from, double to, double step, const std::vector<float>& drawn, double world, double& cost)
+// (prefer: of moments about as good - a lone rider at the same place a lap apart - the one nearest it wins: a
+// little added to each moment's cost for every second away from it. Negative: none.)
+double Search(const Playing& p, double from, double to, double step, const std::vector<float>& drawn, double world, double& cost,
+              double prefer = -1)
 {
-    double best = from;
+    double best = from, bestScore = 1e9;
     cost = 1e9;
     for (double t = std::max(0.0, from); t <= std::min<double>(to, p.last); t += step) {
         const double c = Cost(p, t, drawn, world);
-        if (c < cost) {
+        const double score = prefer >= 0 ? c + 0.02 * std::fabs(t - prefer) / kTicks : c;
+        if (score < bestScore) {
+            bestScore = score;
             cost = c;
             best = t;
         }
@@ -302,7 +322,109 @@ bool DefaultGrowing(double now)
 
 std::vector<Line> g_recent;  // the log's lines lately (a minute; since the last track or reset)
 
+// For the replay controls (replayui.h): asked for from the game's thread, published from the reader's.
+std::atomic<bool> g_urgent{ false }, g_hint{ false };
+struct Published {
+    std::mutex  lock;
+    bool        on = false;
+    double      anchorTick = 0, anchorAt = 0, rate = 1.0, last = 0;
+    int         fixes = 0;
+    std::string name;
+};
+Published& ThePublished()
+{
+    static Published* p = new Published;  // (never freed: as the inbox)
+    return *p;
+}
+void Publish(const Playing& p)
+{
+    Published& out = ThePublished();
+    const std::lock_guard<std::mutex> hold(out.lock);
+    out.on = p.on;
+    out.anchorTick = p.anchorTick;
+    out.anchorAt = p.anchorAt;
+    out.rate = p.rate;
+    out.last = p.last;
+    out.fixes = p.fixes;
+    if (out.name != p.name)
+        out.name = p.name;
+}
+
+// A replay its chat can't tell (a practice's, played from the game's menu) while the game is known to play
+// one: the newest recordings, each tried by the riders drawn (anywhere in it) - every few seconds, each file
+// read once (kept while it's unchanged).
+double g_triedAt = -1e9;
+bool FindByRiders(Playing& p, double now, const std::vector<float>& drawn, double world)
+{
+    if (now - g_triedAt < 3.0 || drawn.size() < 2 || world <= 0)
+        return false;
+    g_triedAt = now;
+    Catalogue(now);
+    std::vector<const Demo*> newest;
+    for (const auto& entry : g_demos)
+        newest.push_back(&entry.second);
+    std::sort(newest.begin(), newest.end(), [](const Demo* a, const Demo* b) { return a->written > b->written; });
+    if (newest.size() > 4)
+        newest.resize(4);
+    struct Kept {
+        unsigned long long size = 0;
+        long long          written = 0;
+        Playing            play;
+        bool               ok = false;
+    };
+    static std::map<std::wstring, Kept> kept;
+    const std::vector<float> few(drawn.begin(), drawn.begin() + static_cast<std::ptrdiff_t>(std::min<size_t>(drawn.size(), 16)));
+    for (const Demo* d : newest) {
+        Kept& k = kept[d->path];
+        if (k.size != d->size || k.written != d->written) {
+            k = Kept{};
+            k.size = d->size;
+            k.written = d->written;
+            k.ok = Load(k.play, d->path);
+        }
+        if (!k.ok)
+            continue;
+        double wide = 1e9, cost = 1e9;
+        const double far = Search(k.play, 0, k.play.last, 32.0, few, world, wide, 0.0);  // (played from its start: the earliest)
+        if (wide >= 6.0)
+            continue;
+        const double tick = Search(k.play, far - 32.0, far + 32.0, 2.0, drawn, world, cost);
+        if (cost >= 6.0)
+            continue;
+        p = k.play;
+        p.on = true;
+        p.anchorTick = p.fixTick = tick;
+        p.anchorAt = p.fixAt = now;
+        p.fedTick = tick;
+        p.cost = cost;
+        p.fixes = 1;
+        Log("replay: watching %s (%s, %d riders; %u ticks): found by its riders %.1f s in (no chat to tell it by)", p.name.c_str(),
+            p.track.c_str(), static_cast<int>(p.riders.size()), p.last, tick / kTicks);
+        return true;
+    }
+    return false;
+}
+
 }  // namespace
+
+bool Now(Position& out)
+{
+    out = Position{};
+    Published& p = ThePublished();
+    const std::lock_guard<std::mutex> hold(p.lock);
+    if (!p.on)
+        return false;
+    out.on = true;
+    out.length = p.last / kTicks;
+    out.at = std::min(p.last, std::max(0.0, p.anchorTick + (Steady() - p.anchorAt) * kTicks * p.rate)) / kTicks;
+    out.rate = p.rate;
+    out.fixes = p.fixes;
+    out.name = p.name;
+    return true;
+}
+
+void Urgent() { g_urgent = true; }
+void HintPlayback(bool playing) { g_hint = playing; }
 
 void NoteLog(const std::string& text, double)
 {
@@ -359,7 +481,15 @@ void NoteDrawn(const float (*riders)[3], int count, double)
     in.drawnAt = now;
 }
 
+Source StepInner(double now, double world);
 Source Step(double now, double world)
+{
+    const Source out = StepInner(now, world);
+    Publish(g_play);
+    return out;
+}
+
+Source StepInner(double now, double world)
 {
     Playing& p = g_play;
     std::vector<Line> lines;
@@ -438,22 +568,28 @@ Source Step(double now, double world)
             }
         }
     }
+    // (None its chat tells, the game known to play one: the newest recordings, by the riders drawn.)
+    if (!live && !p.on && g_hint && now - drawnAt < 0.5)
+        FindByRiders(p, now, drawn, world);
     if (!p.on || live)
         return Source{};
 
     // Where it is, from the riders drawn (once a second, while they're fresh): near where it should be by
     // now; else anywhere in it (wound back, skipped) - every few seconds.
-    if (world > 0 && drawn.size() >= 2 && now - drawnAt < 0.5 && now - p.checkedAt >= 1.0) {
+    // (Sooner while the replay controls are up - every half second - and at once after a skip or a seek of theirs.)
+    const bool urgent = g_urgent.load();
+    if (world > 0 && drawn.size() >= 2 && now - drawnAt < 0.5 && now - p.checkedAt >= (urgent ? 0.0 : g_hint ? 0.5 : 1.0)) {
         p.checkedAt = now;
+        g_urgent = false;
         const double guess = Predicted(p, now - (now - drawnAt));
         double cost = 1e9;
         double tick = Search(p, guess - 6.0 * kTicks, guess + 6.0 * kTicks, 4.0, drawn, world, cost);
         bool jumped = false;
-        if (cost > 6.0 && now - p.searchedAt >= 3.0) {
+        if (cost > 6.0 && (urgent || now - p.searchedAt >= 3.0)) {
             p.searchedAt = now;
             double wide = 1e9;
             const std::vector<float> few(drawn.begin(), drawn.begin() + static_cast<std::ptrdiff_t>(std::min<size_t>(drawn.size(), 16)));
-            const double far = Search(p, 0, p.last, 32.0, few, world, wide);
+            const double far = Search(p, 0, p.last, 32.0, few, world, wide, std::max(0.0, guess));
             if (wide < 6.0) {
                 tick = Search(p, far - 32.0, far + 32.0, 2.0, drawn, world, cost);
                 jumped = true;

@@ -53,6 +53,7 @@
 #include "postfx.h"
 #include "postfx_shaders.h"
 #include "replay.h"
+#include "replayui.h"
 #include "thunder.h"
 #include "stadiumlights.h"
 #include "tilled.h"
@@ -474,7 +475,7 @@ struct Program {
 };
 
 enum ProgramId { kLighting, kComposite, kBloomDown, kBloomUp, kRays, kFocus, kDof, kDofMerge, kMotion, kGrade,
-                 kFinal, kStamp, kProgramCount };
+                 kFinal, kStamp, kDofDown, kDofPost, kProgramCount };
 
 struct ProgramSource {
     const char* name;
@@ -485,6 +486,7 @@ const ProgramSource kSources[kProgramCount] = {
     { "bloom up", shaders::kBloomUp },    { "sun rays", shaders::kRays },        { "focus", shaders::kFocus },
     { "dof", shaders::kDof },             { "dof merge", shaders::kDofMerge },   { "motion blur", shaders::kMotion },
     { "grade", shaders::kGrade },         { "final", shaders::kFinal },          { "tire marks", shaders::kStamp },
+    { "dof down", shaders::kDofDown },    { "dof smooth", shaders::kDofPost },
 };
 
 struct Target {
@@ -537,7 +539,7 @@ struct Resources {
     int     windowDepthBits = 0, windowStencilBits = 0;  // the window's depth buffer (0: not known)
     bool    windowDepthFloat = false;
     bool    colorVerified = false, depthVerified = false;
-    Target  hdr, a, b, ldr, light, dof, rays, focus[2];
+    Target  hdr, a, b, ldr, light, dof, dofDown, dofPost, rays, focus[2];
     Target  bloom[kBloomLevels];
     int     focusIndex = 0;
     bool    focusValid = false;
@@ -1656,6 +1658,8 @@ bool MakeSizedTargets(int w, int h)
     ok = MakeTarget(g_res.ldr, w, h, GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE) && ok;
     ok = MakeTarget(g_res.light, hw, hh, kRg8, kRg, GL_UNSIGNED_BYTE) && ok;
     ok = MakeTarget(g_res.dof, hw, hh, kRgba16f, GL_RGBA, kHalfFloat) && ok;
+    ok = MakeTarget(g_res.dofDown, hw, hh, kRgba16f, GL_RGBA, kHalfFloat) && ok;
+    ok = MakeTarget(g_res.dofPost, hw, hh, kRgba16f, GL_RGBA, kHalfFloat) && ok;
     ok = MakeTarget(g_res.rays, hw, hh, kRgba16f, GL_RGBA, kHalfFloat) && ok;
     for (int i = 0; i < kBloomLevels; ++i)
         ok = MakeTarget(g_res.bloom[i], w >> (i + 1), h >> (i + 1), kRgba16f, GL_RGBA, kHalfFloat) && ok;
@@ -8346,6 +8350,13 @@ void Render(int w, int h)
     // ---- Depth of field ----
     if (cfg.depthOfField > 0.0 && depthOk) {
         const float maxBlur = static_cast<float>(12.0 * h / 1080.0);
+        // Auto in third person: focused on your rider (the user: the rider was the blurriest thing on screen, the
+        // focus on what the middle of the screen showed - the ground past the bike, or the track behind).
+        double rider[3];
+        const float subject = cfg.dofFocus <= 0.0 && OwnRiderForLook(rider) && -rider[2] > 0.3 * UnitsPerMetre()
+                                  ? static_cast<float>(-rider[2]) : 0.0f;
+        // (sharp ±30% round your rider - the whole bike, nose to tail - and ±10% round any other focus)
+        const float zone = subject > 0.0f ? 0.3f : 0.1f;
         {
             Target& next = g_res.focus[1 - g_res.focusIndex];
             Program& p = Use(kFocus);
@@ -8355,32 +8366,54 @@ void Render(int w, int h)
             // (The slider is in metres; the depth is in the game's units - feet: 2 m was taken as 2 ft, the focus
             // 60 cm from the camera, and everything past it blurred.)
             g_gl.Uniform1f(p["u_manual"], static_cast<float>(cfg.dofFocus * UnitsPerMetre()));
+            g_gl.Uniform1f(p["u_subject"], subject);
             Draw(next);
             g_res.focusIndex = 1 - g_res.focusIndex;
             g_res.focusValid = true;
         }
         const GLuint focus = g_res.focus[g_res.focusIndex].tex;
+        // (The picture averaged down to half resolution with each pixel's blur; the gather over that, across only
+        // as far as anything blurs at this strength; then smoothed. The user: the blur was "super fuzzy looking
+        // and not clean" - single full resolution pixels picked by a dozen taps.)
         {
-            Program& p = Use(kDof);
+            Program& p = Use(kDofDown);
             Bind(p, "u_src", 0, current->tex);
             Bind(p, "u_depth", 1, g_res.depth);
             Bind(p, "u_focus", 2, focus);
             g_gl.Uniform1f(p["u_strength"], static_cast<float>(cfg.depthOfField));
             g_gl.Uniform1f(p["u_maxBlur"], maxBlur);
-            g_gl.Uniform1f(p["u_radScale"], maxBlur * maxBlur / 150.0f);
+            g_gl.Uniform1f(p["u_zone"], zone);
+            g_gl.Uniform2f(p["u_srcTexel"], 1.0f / current->w, 1.0f / current->h);
+            Draw(g_res.dofDown);
+        }
+        {
+            const float reach = std::fmax(maxBlur * static_cast<float>(cfg.depthOfField), 1.0f);
+            Program& p = Use(kDof);
+            Bind(p, "u_src", 0, g_res.dofDown.tex);
+            g_gl.Uniform1f(p["u_maxBlur"], maxBlur);
+            g_gl.Uniform1f(p["u_reach"], reach);
+            g_gl.Uniform1f(p["u_radScale"], reach * reach / 150.0f);
             g_gl.Uniform2f(p["u_halfTexel"], 1.0f / g_res.dof.w, 1.0f / g_res.dof.h);
             Draw(g_res.dof);
+        }
+        {
+            Program& p = Use(kDofPost);
+            Bind(p, "u_src", 0, g_res.dof.tex);
+            g_gl.Uniform1f(p["u_maxBlur"], maxBlur);
+            g_gl.Uniform2f(p["u_halfTexel"], 1.0f / g_res.dofPost.w, 1.0f / g_res.dofPost.h);
+            Draw(g_res.dofPost);
         }
         {
             Target& out = Spare();
             Program& p = Use(kDofMerge);
             Bind(p, "u_src", 0, current->tex);
-            Bind(p, "u_blur", 1, g_res.dof.tex);
+            Bind(p, "u_blur", 1, g_res.dofPost.tex);
             Bind(p, "u_depth", 2, g_res.depth);
             Bind(p, "u_focus", 3, focus);
             g_gl.Uniform1f(p["u_strength"], static_cast<float>(cfg.depthOfField));
             g_gl.Uniform1f(p["u_maxBlur"], maxBlur);
-            g_gl.Uniform2f(p["u_blurSize"], static_cast<float>(g_res.dof.w), static_cast<float>(g_res.dof.h));
+            g_gl.Uniform2f(p["u_blurSize"], static_cast<float>(g_res.dofPost.w), static_cast<float>(g_res.dofPost.h));
+            g_gl.Uniform1f(p["u_zone"], zone);
             Draw(out);
             current = &out;
         }
@@ -9117,7 +9150,9 @@ void GamerTagsNow(int w, int h, bool stateSaved, GLint depthFunc = 0)
     // (The riders drawn are wanted with the tags off too, while the standings are: where a saved replay is,
     // replayfeed.h.)
     // (The replay cameras: who's watching; the 3rd person lock: who the camera follows.)
-    const bool board = cfg.standings || cfg.lapTimer || cfg.replayCameras || cfg.replayThirdLock || cfg.racingFlags;
+    // (The replay controls: where the replay is - replayfeed.h - from the riders drawn.)
+    const bool board = cfg.standings || cfg.lapTimer || cfg.replayCameras || cfg.replayThirdLock || cfg.racingFlags ||
+                       replayui::Looking();
     if (!cfg.gamerTags && !board) {
         g_followingOther = false;
         gamertags::Frame(0.0, false, nullptr, nullptr, 0, -1);
@@ -9184,7 +9219,7 @@ void GamerTagsNow(int w, int h, bool stateSaved, GLint depthFunc = 0)
         PickWatched(riders, now);
     else
         standings::SetWatched(-1);
-    if (!cfg.gamerTags)
+    if (!cfg.gamerTags || replayui::GreenScreenNow())  // (green screen: the bikes and riders alone)
         return;
 
     const float* proj = g_haveProjCamera ? g_projCamera : (g_haveProjOther ? g_projOther : nullptr);
@@ -9330,7 +9365,8 @@ void ApplyInner()
         }
     }
     PrepareState();
-    if (EnsureResources(w, h)) {
+    // (Green screen - replayui.h: none of the effects, the green left pure.)
+    if (!replayui::GreenScreenNow() && EnsureResources(w, h)) {
         if (!g_loggedFirstApply) {
             g_loggedFirstApply = true;
             Log("postfx: running at %dx%d", w, h);
