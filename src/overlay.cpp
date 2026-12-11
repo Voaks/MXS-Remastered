@@ -2666,23 +2666,20 @@ const RowDef kRows[] = {
               "corner to resize it, the pin beside it pins it."),
     Choice2(kTabGameplay, nullptr,         "Speed units",               &Config::speedoUnits, "MPH", "KM/H").Child()
         .Help("The speedometer's speed in miles or kilometres an hour."),
-    Toggle(kTabGameplay, nullptr,          "Standings",                 &Config::standings)
-        .Help("The race's top ten, as on TV (Standings pages: everyone, 10 at a time): each rider's place, number, name and how many seconds behind the "
+    Choice3(kTabGameplay, nullptr,         "Standings",                 &Config::standingsMenu, "OFF", "DEFAULT", "RELATIVE")
+        .Help("DEFAULT: the race's top ten, as on TV (Standings pages: everyone, 10 at a time): each rider's place, number, name and how many seconds behind the "
               "leader (at the last timing gate both have passed; a lapped rider shows the laps down), with the "
               "leader's lap. Counted by the mod from the track's own timing gates and the replay the game "
               "records while you play - so the game's Record Demo setting has to be on, and it starts once the "
               "track is known (riding through a few of its timing gates, or sitting in its start gate). Move "
               "the mouse over it: drag it to move it, drag its bottom right corner to resize it, the pin "
-              "beside it pins it."),
+              "beside it pins it. RELATIVE: the riders round you - up to 3 ahead and 3 behind, by their places in "
+              "the race - each one's gap to you (+ ahead of you, - behind you; laps when a lap or more apart). Spectating or "
+              "watching a replay: round the rider the camera follows."),
     Choice3(kTabGameplay, nullptr,         "Standings skin",            &Config::standingsSkin, "DEFAULT", "MONSTER SX", "TOP OF THE MOTO").Dropdown().Child()
         .Help("How the standings look. DEFAULT: see-through, no logos - just the riders over the race. MONSTER "
               "SX: the Monster Energy Supercross broadcast's look, with its logo - for streaming races. TOP OF "
               "THE MOTO: black and red, the Top of the Moto Media logo over it."),
-    Choice2(kTabGameplay, nullptr,         "Standings view",            &Config::standingsView, "DEFAULT", "RELATIVE").Child()
-        .Help("DEFAULT: the race's top ten (Standings pages: everyone, 10 at a time), each rider's gap to the leader. "
-              "RELATIVE: the riders round you - up to 3 ahead and 3 behind, by their places in the race - each "
-              "one's gap to you (+ ahead of you, - behind you; laps when a lap or more apart). Spectating or "
-              "watching a replay: round the rider the camera follows."),
     Toggle(kTabGameplay, nullptr,          "Standings pages",           &Config::standingsPages).Child()
         .Help("With more than 10 riders, the standings swipe to the next 10 every 10 seconds (11-20, 21-30, ...), "
               "then back to the first 10 and round again. Off: always the top 10."),
@@ -3685,7 +3682,7 @@ bool WeatherRowHidden(const RowDef& def, const Config& cfg)
     if (def.number == &Config::sideOut && cfg.replayMount != 1 && cfg.replayMount != 2)
         return true;
     return (rainRow && cfg.weather != kWeatherRain) || (snowRow && cfg.weather != kWeatherSnow) ||
-           (autumnRow && cfg.weather != kWeatherAutumn) || ((def.option == &Config::standingsSkin || def.option == &Config::standingsView || def.flag == &Config::standingsPages || def.flag == &Config::standingsPopups) && !cfg.standings) ||
+           (autumnRow && cfg.weather != kWeatherAutumn) || ((def.option == &Config::standingsSkin || def.flag == &Config::standingsPages || def.flag == &Config::standingsPopups) && !cfg.standings) ||
            (def.flag == &Config::standingsPages && cfg.standingsView == 1) ||
            (def.option == &Config::speedoUnits && !cfg.speedometer) ||
            (def.number == &Config::jerseyLooseMinutes && cfg.jerseyUntuck != 2) ||
@@ -5020,9 +5017,18 @@ void BuildPanel(int screenWidth, int screenHeight, const Input& in, double now)
             // A choice of two to four: < VALUE > with a bar under it, a segment per option.
             const std::vector<const char*> options = OptionNames(def);
             const int count = static_cast<int>(options.size());
-            const auto Current = [&]() { return def.option ? cfg.*def.option : (cfg.*def.flag ? 1 : 0); };
+            // (Standings: OFF / DEFAULT / RELATIVE - the switch and the view in one row.)
+            const bool standingsRow = def.option == &Config::standingsMenu;
+            const auto Current = [&]() {
+                return standingsRow ? (cfg.standings ? 1 + cfg.standingsView : 0)
+                                    : def.option ? cfg.*def.option : (cfg.*def.flag ? 1 : 0);
+            };
             const auto Pick = [&](int o) {
-                if (def.option)
+                if (standingsRow) {
+                    SetFlag(cfg.standings, o > 0);
+                    if (o > 0)
+                        SetOption(cfg.standingsView, o - 1);
+                } else if (def.option)
                     SetOption(cfg.*def.option, o);
                 else
                     SetFlag(cfg.*def.flag, o == 1);
