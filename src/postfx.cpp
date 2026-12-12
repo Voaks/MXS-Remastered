@@ -525,6 +525,8 @@ struct Resources {
     SampleRead sampleReads[kSampleReads];
     int        sampleNext = 0;                     // the slot the next read goes in
     GLuint  shadowFbo = 0, shadowMap = 0;          // depth seen from the sun
+    GLuint  cacheFbo = 0, cacheMap = 0;            // the scenery's alone, kept (ShadowCache)
+    int     cacheSize = 0;
     GLuint  till = 0;                              // tilled dirt's rows (tilled.h: across, how surely)
     GLuint  textured[2] = {}, texturedFrag[2] = {}; // Dirt texture woodchip, rocky: their detail and fragments (made when chosen)
     GLuint  realDirt = 0;                          // EXPERIMENTAL dirt: a 2D array, realistic dirt (layer 0) and loose dirt (1) (MakeExpDirt)
@@ -630,6 +632,29 @@ struct ShadowFrame {
     double reach = 0.0;         // game units: nothing further than this from the camera is in any cascade
 };
 ShadowFrame g_shadow;
+
+// The scenery's shadows, kept (Config::shadowCache). Trees, stands and track objects don't move, yet every
+// one of them was drawn into all four cascades every frame: on a forest track (Pine Lake) ~5.8 ms of the
+// GPU's ~10 ms frame at 4096, the frame rate stuck at 90-100 - the cut-out leaves stacked many deep seen
+// from the sun. So they go into a map of their own, one cascade of it drawn anew a frame (more when the
+// camera's run ahead of one), and each frame's map starts as a copy of it; what moves (riders, bikes,
+// anything near a rider) is drawn into each frame's as before. A kept cascade keeps the square it was drawn
+// for: this frame's matrices for it are moved to match (the sun's view is centred on the camera).
+struct ShadowCache {
+    bool     valid[kCascades] = {};
+    double   keptX[kCascades] = {}, keptY[kCascades] = {}, keptZ[kCascades] = {}, keptHalf[kCascades] = {};
+    Vec3     light;
+    double   depth = 0.0;
+    unsigned long long key = 0;      // the settings it was drawn with
+    double   lastSetup = -1.0;
+    double   ox = 0.0, oy = 0.0, oz = 0.0;  // this frame's camera, along the sun's axes
+    unsigned next = 0;               // the next cascade drawn anew, round and round
+    unsigned refresh = 0;            // this frame's drawn anew
+    bool     active = false;         // this frame uses it
+    bool     staticDone = false;     // this frame's scenery is in it (before this frame's map was started)
+    bool     liveEarly = false;      // this frame's map was started first (casts as drawn): the cascades drawn anew get the scenery too
+};
+ShadowCache g_cache;
 
 double g_lastApplyTime = -1;
 double g_lastDt = 1.0 / 60.0;
@@ -1929,6 +1954,63 @@ Vec3 SceneLight(const timeofday::Sky& sky)
 double UnitsPerMetre();  // (the game's unit, measured from your bike's wheelbase: below)
 constexpr double kShadowDepth = 100.0;  // game units on either side of the centre, along the light, at least
 
+// Which cascades' scenery is drawn anew this frame (ShadowCache), and the rest put back on the squares
+// they were drawn for. Every one anew: the first frame, after a gap, the sun or a setting changed, a new
+// map; one anew a frame in turn, and any the camera's run more than 15% of its half ahead of.
+void KeepCascades(Vec3 light, double depth, double ox, double oy, double oz)
+{
+    ShadowCache& k = g_cache;
+    const Config& cfg = GetConfig();
+    static const bool off = GetEnvironmentVariableA("MXCAM_TEST_NO_SHADOW_CACHE", nullptr, 0) > 0;  // (tests: as before)
+    const double now = Seconds();
+    const bool gap = k.lastSetup < 0.0 || now - k.lastSetup > 0.25;
+    k.lastSetup = now;
+    k.staticDone = k.liveEarly = false;
+    k.ox = ox;
+    k.oy = oy;
+    k.oz = oz;
+    k.refresh = (1u << kCascades) - 1;
+    k.active = !off && cfg.shadowCache && cfg.shadowBatch;
+    const unsigned long long key = static_cast<unsigned long long>(ShadowMapSize(cfg)) * 4 + (cfg.shadowBikes ? 1 : 0) +
+                                   (cfg.shadowObjects ? 2 : 0) + static_cast<unsigned long long>(cfg.shadowDistance * 1000.0) * 1000000;
+    if (!k.active || gap || Length(light - k.light) > 1e-6 || std::fabs(depth - k.depth) > 1e-9 || key != k.key ||
+        g_res.cacheSize != ShadowMapSize(cfg) || !g_res.cacheMap) {
+        for (bool& v : k.valid)
+            v = false;
+    }
+    k.light = light;
+    k.depth = depth;
+    k.key = key;
+    if (!k.active)
+        return;
+    unsigned want = 0;
+    for (int c = 0; c < kCascades; ++c) {
+        const double h = g_shadow.cascadeHalf[c];
+        if (!k.valid[c] || std::fabs(k.keptHalf[c] - h) > 1e-9 || std::fabs(k.keptX[c] - (g_shadow.cascadeX[c] + ox)) > 0.15 * h ||
+            std::fabs(k.keptY[c] - (g_shadow.cascadeY[c] + oy)) > 0.15 * h)
+            want |= 1u << c;
+    }
+    if (!want) {
+        want = 1u << k.next;
+        k.next = (k.next + 1) % kCascades;
+    }
+    k.refresh = want;
+    for (int c = 0; c < kCascades; ++c) {
+        if (want & (1u << c))
+            continue;
+        const double h = g_shadow.cascadeHalf[c];
+        const double cx = k.keptX[c] - ox, cy = k.keptY[c] - oy;
+        g_shadow.cascadeX[c] = cx;
+        g_shadow.cascadeY[c] = cy;
+        // (Its depths as drawn: then along the light from where the camera was.)
+        const float projection[16] = { static_cast<float>(1.0 / h), 0, 0, 0,  0, static_cast<float>(1.0 / h), 0, 0,
+                                       0, 0, static_cast<float>(-1.0 / depth), 0,
+                                       static_cast<float>(-cx / h), static_cast<float>(-cy / h),
+                                       static_cast<float>((k.keptZ[c] - oz) / depth), 1 };
+        std::copy(projection, projection + 16, g_shadow.cascadeProjection[c]);
+    }
+}
+
 void SetupShadowFrame()
 {
     const Config& cfg = GetConfig();
@@ -1983,6 +2065,7 @@ void SetupShadowFrame()
     }
     g_shadow.half = half;
     g_shadow.depth = depth;
+    KeepCascades(light, depth, ox, oy, oz);
     // (How far from the camera anything in a cascade can be: across, its square's furthest corner
     // with the margin ShadowMatrices gives a box, and along the light, the depth. Slightly over.)
     double across = 0.0;
@@ -9478,6 +9561,10 @@ static bool StopsAtCascade(int c, const double lo[2], const double hi[2], double
     // (Plus 6 of this cascade's texels: the soft filter's taps reach ~3, the push off a surface 1.5 -
     // at a small map and a long distance a far cascade's texels are tens of centimetres.)
     const double texel = 4.0 * g_shadow.cascadeHalf[c] / std::max(g_res.shadowSize, 1);
+    // (The scenery's shadows kept: a finer cascade's square can be redrawn up to 15% of its half further on
+    // than the one a coarser cascade's scenery was left out against - that much more, so nothing falls between.)
+    if (g_cache.active)
+        margin += 0.15 * g_shadow.cascadeHalf[c];
     const double core = 0.84 * g_shadow.cascadeHalf[c] - margin - 6.0 * texel;
     return core > 0 && lo[0] >= g_shadow.cascadeX[c] - core && hi[0] <= g_shadow.cascadeX[c] + core &&
            lo[1] >= g_shadow.cascadeY[c] - core && hi[1] <= g_shadow.cascadeY[c] + core;
@@ -9784,7 +9871,30 @@ bool BeginShadowDraw()
         GLfloat clearDepth = 1.0f;
         g_gl.GetFloatv(GL_DEPTH_CLEAR_VALUE, &clearDepth);
         g_gl.ClearDepth(1.0);
-        g_gl.Clear(GL_DEPTH_BUFFER_BIT);
+        // (The scenery's kept: this frame's map starts as a copy of it - but the cascades drawn anew this
+        // frame, when that's still to come: those empty.)
+        const ShadowCache& k = g_cache;
+        const bool fromKept = k.active && g_res.cacheMap && g_res.cacheSize == g_res.shadowSize;
+        if (!fromKept || !k.staticDone)
+            g_gl.Clear(GL_DEPTH_BUFFER_BIT);
+        if (fromKept) {
+            GLint readFb = 0;
+            g_gl.GetIntegerv(kReadFramebufferBinding, &readFb);
+            g_gl.BindFramebuffer(kReadFramebuffer, g_res.cacheFbo);
+            const int size = g_res.shadowSize, tile = size / 2;
+            if (k.staticDone) {
+                g_gl.BlitFramebuffer(0, 0, size, size, 0, 0, size, size, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
+            } else {
+                for (int c = 0; c < kCascades; ++c) {
+                    if ((k.refresh & (1u << c)) || !k.valid[c])
+                        continue;
+                    const int x = (c % 2) * tile, y = (c / 2) * tile;
+                    g_gl.BlitFramebuffer(x, y, x + tile, y + tile, x, y, x + tile, y + tile, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
+                }
+                g_cache.liveEarly = true;
+            }
+            g_gl.BindFramebuffer(kReadFramebuffer, readFb);
+        }
         g_gl.ClearDepth(clearDepth);
         g_shadow.cleared = true;
         if (!g_loggedShadowCasters) {
@@ -9802,6 +9912,134 @@ void EndShadowDraw()
     const ShadowSaved& s = g_shadowSaved;
     g_gl.BindFramebuffer(kDrawFramebuffer, s.drawFb);
     g_gl.Viewport(s.viewport[0], s.viewport[1], s.viewport[2], s.viewport[3]);
+    g_gl.DepthFunc(s.depthFunc);
+    g_gl.DepthMask(s.depthMask);
+    g_gl.DepthRange(s.depthRange[0], s.depthRange[1]);
+    SetCapability(GL_DEPTH_TEST, s.depthTest);
+    SetCapability(GL_SCISSOR_TEST, s.scissorTest);
+    SetCapability(GL_STENCIL_TEST, s.stencilTest);
+}
+
+unsigned ShadowCacheRefresh()
+{
+    if (!g_shadow.setup)
+        SetupShadowFrame();
+    return g_shadow.usable && g_cache.active ? g_cache.refresh : 0u;
+}
+
+bool ShadowCacheOn()
+{
+    if (!g_shadow.setup)
+        SetupShadowFrame();
+    return g_shadow.usable && g_cache.active;
+}
+
+bool ShadowCacheLiveEarly() { return g_cache.liveEarly; }
+
+static ShadowSaved g_cacheSaved;
+static GLint g_cacheScissor[4] = {};
+
+bool BeginStaticShadowDraw()
+{
+    ShadowCache& k = g_cache;
+    if (!g_shadow.usable || !k.active || !k.refresh || k.staticDone || !LoadGL())
+        return false;
+    GLint drawFb = 0;
+    g_gl.GetIntegerv(kDrawFramebufferBinding, &drawFb);
+    if (drawFb != 0 || !ReadyResources() || !EnsureShadowMap())
+        return false;
+    const int size = g_res.shadowSize;
+    if (!g_res.cacheMap || g_res.cacheSize != size) {
+        GLint active = 0, bound = 0, unpackBuffer = 0;
+        g_gl.GetIntegerv(kActiveTexture, &active);
+        g_gl.GetIntegerv(GL_TEXTURE_BINDING_2D, &bound);
+        g_gl.GetIntegerv(kPixelUnpackBufferBinding, &unpackBuffer);
+        g_gl.BindBuffer(kPixelUnpackBuffer, 0);
+        if (g_res.cacheMap)
+            g_gl.DeleteTextures(1, &g_res.cacheMap);
+        g_res.cacheMap = NewTexture(kDepthComponent24, size, size, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, GL_NEAREST);
+        g_gl.BindTexture(GL_TEXTURE_2D, bound);
+        g_gl.ActiveTexture(active);
+        g_gl.BindBuffer(kPixelUnpackBuffer, unpackBuffer);
+        if (!g_res.cacheFbo)
+            g_gl.GenFramebuffers(1, &g_res.cacheFbo);
+        GLint readFb = 0;
+        g_gl.GetIntegerv(kReadFramebufferBinding, &readFb);
+        g_gl.BindFramebuffer(kDrawFramebuffer, g_res.cacheFbo);
+        g_gl.FramebufferTexture2D(kDrawFramebuffer, kDepthAttachment, GL_TEXTURE_2D, g_res.cacheMap, 0);
+        g_gl.DrawBuffer(GL_NONE);
+        g_gl.BindFramebuffer(kReadFramebuffer, g_res.cacheFbo);
+        g_gl.ReadBuffer(GL_NONE);
+        g_gl.BindFramebuffer(kReadFramebuffer, readFb);
+        const bool ok = g_gl.CheckFramebufferStatus(kDrawFramebuffer) == kFramebufferComplete;
+        g_gl.BindFramebuffer(kDrawFramebuffer, drawFb);
+        Log("postfx: shadow map: the scenery's shadows kept in a map of their own (%dx%d)%s", size, size,
+            ok ? ": one cascade of it drawn anew a frame" : " - couldn't be made: drawn every frame as before");
+        if (!ok) {
+            g_gl.DeleteTextures(1, &g_res.cacheMap);
+            g_res.cacheMap = 0;
+            k.active = false;
+            return false;
+        }
+        g_res.cacheSize = size;  // (KeepCascades found no map: every cascade is drawn anew this frame)
+    }
+    ShadowSaved& s = g_cacheSaved;
+    s.drawFb = drawFb;
+    g_gl.GetIntegerv(GL_VIEWPORT, s.viewport);
+    g_gl.GetIntegerv(GL_SCISSOR_BOX, g_cacheScissor);
+    g_gl.GetIntegerv(GL_DEPTH_FUNC, &s.depthFunc);
+    g_gl.GetFloatv(GL_DEPTH_RANGE, s.depthRange);
+    g_gl.GetBooleanv(GL_DEPTH_WRITEMASK, &s.depthMask);
+    s.depthTest   = g_gl.IsEnabled(GL_DEPTH_TEST) != GL_FALSE;
+    s.scissorTest = g_gl.IsEnabled(GL_SCISSOR_TEST) != GL_FALSE;
+    s.stencilTest = g_gl.IsEnabled(GL_STENCIL_TEST) != GL_FALSE;
+    g_gl.BindFramebuffer(kDrawFramebuffer, g_res.cacheFbo);
+    g_gl.Viewport(0, 0, size, size);
+    g_gl.Enable(GL_DEPTH_TEST);
+    g_gl.DepthFunc(GL_LESS);
+    g_gl.DepthMask(GL_TRUE);
+    g_gl.DepthRange(0.0, 1.0);
+    g_gl.Disable(GL_STENCIL_TEST);
+    // The cascades drawn anew, emptied (the others kept as they are).
+    GLfloat clearDepth = 1.0f;
+    g_gl.GetFloatv(GL_DEPTH_CLEAR_VALUE, &clearDepth);
+    g_gl.ClearDepth(1.0);
+    if (k.refresh == (1u << kCascades) - 1) {
+        g_gl.Disable(GL_SCISSOR_TEST);
+        g_gl.Clear(GL_DEPTH_BUFFER_BIT);
+    } else {
+        g_gl.Enable(GL_SCISSOR_TEST);
+        const int tile = size / 2;
+        for (int c = 0; c < kCascades; ++c) {
+            if (!(k.refresh & (1u << c)))
+                continue;
+            g_gl.Scissor((c % 2) * tile, (c / 2) * tile, tile, tile);
+            g_gl.Clear(GL_DEPTH_BUFFER_BIT);
+        }
+        g_gl.Disable(GL_SCISSOR_TEST);
+    }
+    g_gl.ClearDepth(clearDepth);
+    return true;
+}
+
+void EndStaticShadowDraw()
+{
+    ShadowCache& k = g_cache;
+    // The cascades drawn anew: kept on the squares they were drawn for.
+    for (int c = 0; c < kCascades; ++c) {
+        if (!(k.refresh & (1u << c)))
+            continue;
+        k.valid[c] = true;
+        k.keptX[c] = g_shadow.cascadeX[c] + k.ox;
+        k.keptY[c] = g_shadow.cascadeY[c] + k.oy;
+        k.keptZ[c] = k.oz;
+        k.keptHalf[c] = g_shadow.cascadeHalf[c];
+    }
+    k.staticDone = true;
+    const ShadowSaved& s = g_cacheSaved;
+    g_gl.BindFramebuffer(kDrawFramebuffer, s.drawFb);
+    g_gl.Viewport(s.viewport[0], s.viewport[1], s.viewport[2], s.viewport[3]);
+    g_gl.Scissor(g_cacheScissor[0], g_cacheScissor[1], g_cacheScissor[2], g_cacheScissor[3]);
     g_gl.DepthFunc(s.depthFunc);
     g_gl.DepthMask(s.depthMask);
     g_gl.DepthRange(s.depthRange[0], s.depthRange[1]);

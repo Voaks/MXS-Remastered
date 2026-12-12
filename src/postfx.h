@@ -96,6 +96,15 @@ void UseShadowCascade(int i, float projection[16]);
 // put the game's framebuffer, viewport and depth state back.
 bool BeginShadowDraw();
 void EndShadowDraw();
+// The scenery's shadows kept (Config::shadowCache): the cascades whose scenery is drawn anew this frame
+// (bit i: cascade i; 0: none, or the cache isn't on), whether it's on this frame, and whether this
+// frame's map was started before the scenery was drawn (casts as the game drew: the cascades drawn anew
+// get the scenery in this frame's map too). Begin/EndStaticShadowDraw: into the kept map, for those.
+unsigned ShadowCacheRefresh();
+bool ShadowCacheOn();
+bool ShadowCacheLiveEarly();
+bool BeginStaticShadowDraw();
+void EndStaticShadowDraw();
 
 // Your bike's wheels in the shadow map. The game doesn't draw a wheel that's out of view (in first
 // person the rear one is under you), so it would cast no shadow. For wheel i (0 rear, 1 front),

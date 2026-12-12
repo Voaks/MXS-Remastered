@@ -894,12 +894,23 @@ int main(int argc, char** argv)
     if (mode == "shadowfar") {
         std::vector<float> farVertices;
         std::vector<unsigned short> farIndices;
+        // (MXCAM_TEST_FOREST: a forest's canopy instead, as the sun sees one - 400 trees around the camera, each
+        // 6 flat layers 7 across stacked 2 apart: the shadow map's cascades covered many deep, as at Pine Lake.)
+        const bool forest = getenv("MXCAM_TEST_FOREST") != nullptr;
         for (int k = 0; k < kFarBoxes; ++k) {
-            const float bx = -150.0f + (k % 60) * 5.0f, bz = -5.0f - (k / 60) * 7.5f;
+            float bx = -150.0f + (k % 60) * 5.0f, bz = -5.0f - (k / 60) * 7.5f, by = 0.0f, sx = 1.0f, sy = 1.0f;
+            if (forest) {
+                const int tree = k / 6, layer = k % 6;
+                bx = -60.0f + (tree % 20) * 6.0f;
+                bz = 30.0f - (tree / 20) * 6.0f;
+                by = 3.0f + layer * 2.0f;
+                sx = 7.0f;
+                sy = 0.2f;
+            }
             for (int v = 0; v < 8; ++v) {
-                farVertices.push_back(cube[v * 3] + bx);
-                farVertices.push_back(cube[v * 3 + 1]);
-                farVertices.push_back(cube[v * 3 + 2] + bz);
+                farVertices.push_back(cube[v * 3] * sx + bx);
+                farVertices.push_back(cube[v * 3 + 1] * sy + by);
+                farVertices.push_back(cube[v * 3 + 2] * sx + bz);
             }
             for (int i = 0; i < 36; ++i)
                 farIndices.push_back(static_cast<unsigned short>(cubeIndices[i] + k * 8));

@@ -288,6 +288,7 @@ struct DeferredCaster {
     unsigned attribSet = 0;      // the constant vertex attributes it was drawn with (see g_constAttrib)
     GLfloat  attrib[kConstAttribs][4] = {};
     int      uniforms = -1;      // its program's other uniforms as it was drawn: g_uniformSnaps[uniforms]
+    bool     moving = true;      // drawn into every frame's map; false: scenery, kept (postfx ShadowCache)
 };
 std::vector<DeferredCaster> g_deferredCasters;
 // A see-through draw (a tree, after the first one: postfx::WantsSeeThroughDepth) held back as drawn -
@@ -5383,6 +5384,7 @@ int HoldBackRealBody(const SkinnedProgram* skin, const DeferredCaster& drawn)
         if (!all)
             continue;
         DeferredCaster c = drawn;
+        c.moving = true;
         c.vao = piece.caster.vao;
         c.elementBuffer = piece.caster.elementBuffer;
         c.draw = piece.caster.draw;
@@ -5569,6 +5571,33 @@ bool BikeOrRiderDraw(const DrawCall& draw, const ProgramModelview& mv)
     return answer;
 }
 
+// Whether a held-back rigid draw may move (postfx ShadowCache): placed within 6 m of a rider's hips (a bike's
+// parts, what a rider knocks over, the start gate) - or no rider known yet. Everything else is scenery: its
+// shadow kept, drawn anew a cascade a frame. (By its origin: a mesh placed in world space has the track's.)
+bool MayMove(const GLfloat* modelview)
+{
+    static unsigned hipsFrame = ~0u;
+    static float hips[65][3];
+    static int hipsCount = 0;
+    if (hipsFrame != g_frameNumber) {
+        hipsFrame = g_frameNumber;
+        hipsCount = postfx::LastRiderHipsEye(hips, 64);
+        if (postfx::OwnRiderEye(hips[hipsCount]))
+            ++hipsCount;
+    }
+    // (Tests: MXCAM_TEST_SCENERY_STILL - with no rider in the scene, everything taken for scenery, to compare.)
+    static const bool testStill = GetEnvironmentVariableA("MXCAM_TEST_SCENERY_STILL", nullptr, 0) > 0;
+    if (hipsCount == 0)
+        return !testStill;
+    const float roughly = 6.0f * 3.2808f;
+    for (int h = 0; h < hipsCount; ++h) {
+        const float dx = modelview[12] - hips[h][0], dy = modelview[13] - hips[h][1], dz = modelview[14] - hips[h][2];
+        if (dx * dx + dy * dy + dz * dz < roughly * roughly)
+            return true;
+    }
+    return false;
+}
+
 void CastShadow(const DrawCall& draw)
 {
     const auto mv = g_programModelview.find(g_program);
@@ -5734,6 +5763,7 @@ void CastShadow(const DrawCall& draw)
         DeferredCaster c = MakeCaster(draw, mv->second.location, projection->second.location);
         std::copy(lightModelview, lightModelview + 16, c.lightModelview);
         c.cascades = cascades;
+        c.moving = MayMove(mv->second.uploaded);
         if (g_deferredCasters.size() < 8192) {
             g_deferredCasters.push_back(c);
             postfx::NoteCast(5);
@@ -6022,6 +6052,7 @@ void UpdateRiddenParts(const postfx::OwnAnchors& own)
         for (int i = 0; i < 16; ++i)
             viewModel[i] = static_cast<float>(eye[i]);
         DeferredCaster c = p.caster;
+        c.moving = true;
         if (!postfx::ShadowMatrices(viewModel, nullptr, c.lightModelview, &c.cascades))
             continue;
         g_deferredCasters.push_back(c);
@@ -8936,6 +8967,7 @@ void CastRiderPieces(const postfx::OwnAnchors& own)
         for (int i = 0; i < 16; ++i)
             viewModel[i] = static_cast<float>(eye[i]);
         DeferredCaster c = piece.caster;
+        c.moving = true;
         if (!postfx::ShadowMatrices(viewModel, nullptr, c.lightModelview, &c.cascades))
             continue;
         c.bones = static_cast<int>(g_casterBones.size());
@@ -9061,25 +9093,11 @@ void DiscardShadowCasters()
     g_casterBones.clear();
 }
 
-void FlushShadowCasters()
+// The held-back casters drawn: all of them into this frame's map (All); or, the scenery's shadows kept
+// (postfx ShadowCache), the scenery into the kept map (Kept), then what moves into this frame's (Moving).
+enum class CastPass { All, Kept, Moving };
+void ReplayCasters(CastPass pass)
 {
-    KeepOrCastWheels();  // (the frame already counts as applied here: ShadowMatrices says if the map is on)
-    {
-        postfx::OwnAnchors own;
-        const bool haveOwn = postfx::GetOwnAnchors(own);
-        if (haveOwn) {
-            UpdateRiddenParts(own);
-            if (GetConfig().shadowBikes)  // (Bike & rider shadows off: nothing of your rider cast)
-                CastRiderPieces(own);
-        }
-        DrawWheelMasks(haveOwn ? &own : nullptr);
-    }
-    g_nearDraws.clear();
-    g_riderDraws.clear();
-    if (g_deferredCasters.empty()) {
-        g_casterBones.clear();
-        return;
-    }
     const PFN_UniformMatrix4fv upload = real_glUniformMatrix4fv ? real_glUniformMatrix4fv : real_glUniformMatrix4fvARB;
     static PFN_EnableDisable enable = nullptr, disable = nullptr;
     static PFN_BindTexture bindTexture = nullptr;
@@ -9095,10 +9113,12 @@ void FlushShadowCasters()
     if (!real_glDrawArrays)
         real_glDrawArrays = reinterpret_cast<PFN_DrawArrays>(GetRealGLFunction("glDrawArrays"));
     if (!upload || !real_glUseProgram || !real_glBindVertexArray || !real_glActiveTexture || !enable || !disable ||
-        !bindTexture || !real_glIsEnabled || !postfx::BeginShadowDraw()) {
-        g_deferredCasters.clear();
-        ClearUniformSnaps();
-        g_casterBones.clear();
+        !bindTexture || !real_glIsEnabled || !(pass == CastPass::Kept ? postfx::BeginStaticShadowDraw() : postfx::BeginShadowDraw())) {
+        if (pass != CastPass::Kept) {
+            g_deferredCasters.clear();
+            ClearUniformSnaps();
+            g_casterBones.clear();
+        }
         return;
     }
     // (For the log: fixed-function state the game left on that the held-back casters are drawn with -
@@ -9177,11 +9197,19 @@ void FlushShadowCasters()
     };
     static const bool everyUpload = GetEnvironmentVariableA("MXCAM_TEST_EVERY_UPLOAD", nullptr, 0) > 0;  // (tests: as before)
     // Cascade by cascade (each a tile of the shadow map), each caster into those it reaches.
+    // (The scenery's shadows kept: the scenery only into the cascades drawn anew, into the kept map; then
+    // what moves into this frame's - and the scenery too there, for those, if it was started first.)
+    const unsigned refresh = postfx::ShadowCacheRefresh();
+    const bool early = postfx::ShadowCacheLiveEarly();
     for (int cascade = 0; cascade < postfx::ShadowCascades(); ++cascade) {
+    if (pass == CastPass::Kept && !(refresh & (1u << cascade)))
+        continue;
     float cascadeProjection[16];
     postfx::UseShadowCascade(cascade, cascadeProjection);
     for (const DeferredCaster& c : g_deferredCasters) {
         if (!(c.cascades & (1u << cascade)))
+            continue;
+        if (pass == CastPass::Kept ? c.moving : pass == CastPass::Moving && !c.moving && !(early && (refresh & (1u << cascade))))
             continue;
         // (Counted once each, in the first cascade it's drawn into: the far ones are in none of the
         // near cascades.)
@@ -9318,6 +9346,13 @@ void FlushShadowCasters()
         std::sort(heavy.begin(), heavy.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
         Log("trace: shadow map this frame: %zu held-back casters, %lld indices drawn in all (cascades counted)", g_deferredCasters.size(),
             total);
+        size_t moving = 0;
+        for (const DeferredCaster& c : g_deferredCasters)
+            moving += c.moving ? 1 : 0;
+        Log("trace: shadow map: the scenery's shadows kept %s: %zu of them scenery, %zu moving (drawn every frame); cascades drawn "
+            "anew this frame %s%s%s%s%s", postfx::ShadowCacheOn() ? "(on)" : "(off: all drawn every frame)",
+            g_deferredCasters.size() - moving, moving, refresh & 1 ? "0" : "", refresh & 2 ? "1" : "", refresh & 4 ? "2" : "",
+            refresh & 8 ? "3" : "", early ? " (this frame's map started first: the scenery drawn into it too)" : "");
         for (size_t k = 0; k < heavy.size() && k < 10; ++k) {
             const DeferredCaster& c = g_deferredCasters[heavy[k].second];
             const float* t = c.lightModelview;
@@ -9385,7 +9420,36 @@ void FlushShadowCasters()
     real_glActiveTexture(kTexture0Unit + static_cast<GLenum>(g_activeUnit));
     if (cull)
         enable(GL_CULL_FACE);
-    postfx::EndShadowDraw();
+    if (pass == CastPass::Kept)
+        postfx::EndStaticShadowDraw();
+    else
+        postfx::EndShadowDraw();
+}
+
+void FlushShadowCasters()
+{
+    // The scenery's shadows kept (postfx ShadowCache): the scenery first, into its own map (the cascades
+    // drawn anew this frame), before anything goes into this frame's map - that starts as a copy of it.
+    if (!g_deferredCasters.empty() && postfx::ShadowCacheRefresh() != 0)
+        ReplayCasters(CastPass::Kept);
+    KeepOrCastWheels();  // (the frame already counts as applied here: ShadowMatrices says if the map is on)
+    {
+        postfx::OwnAnchors own;
+        const bool haveOwn = postfx::GetOwnAnchors(own);
+        if (haveOwn) {
+            UpdateRiddenParts(own);
+            if (GetConfig().shadowBikes)  // (Bike & rider shadows off: nothing of your rider cast)
+                CastRiderPieces(own);
+        }
+        DrawWheelMasks(haveOwn ? &own : nullptr);
+    }
+    g_nearDraws.clear();
+    g_riderDraws.clear();
+    if (g_deferredCasters.empty()) {
+        g_casterBones.clear();
+        return;
+    }
+    ReplayCasters(postfx::ShadowCacheOn() ? CastPass::Moving : CastPass::All);
     if (!g_loggedShadowBatch) {
         g_loggedShadowBatch = true;
         Log("postfx: shadow map: %d objects drawn together, %d one at a time (riders, bikes, streamed geometry)",
