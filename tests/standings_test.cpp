@@ -99,7 +99,10 @@ int main()
               Of("250sxf(2017)|@rider_body-2026 110 Racing-Hyperion Crimson.png|@Dewcati/250sxfv2016-@DrDewRacing- Dewcati - Blank.png|@@DrDewRacing/wheels-2026 @DrDewRacing Dunlop MX32- Black Black.png|@AMA PAck/rider_head-2026 AMA Fox V3 RS-DNGR Blue.png") == standings::kDucati &&
               Of("rmz450(2018)|@2026-5 FXR Vapor/rider_body-2026 FXR Vapor-Force.png||@Scram/wheels-MX14-Black.png|@6D KMR/rider_head-26' KMR 6D ATR3 - Brian - White x White.png") == standings::kSuzuki &&
               Of("fc450(2018)|@26 FNR SX GEAR HELMETS/rider_body-26 FNR SX-TLD SE ULTRA Optic White #926.png|@926/fc450v2016-bydfc-#926.png|@26 FNR SX BIKE WHEELS/wheels-26 FNR SX-Dunlop MX34 BLACK BLACK.png|@26 FNR SX GEAR HELMETS/rider_head-26 FNR SX-TLD SE5 Stealth Black (TLD Graph White).png") == standings::kHusqvarna &&
-              Of("250sxf(2018)|@x/rider_body-a.png|@!!!BIKES/250sxfv2016-2023 Platinum KTM-#70.png|@2027.DEFYxJZMC.Honda.Test/wheels-2027 DEFY x JZMC Honda Dunlop MX34-Test Black & Red.png|@h/rider_head-b.png") == standings::kKtm,
+              Of("250sxf(2018)|@x/rider_body-a.png|@!!!BIKES/250sxfv2016-2023 Platinum KTM-#70.png|@2027.DEFYxJZMC.Honda.Test/wheels-2027 DEFY x JZMC Honda Dunlop MX34-Test Black & Red.png|@h/rider_head-b.png") == standings::kKtm &&
+              Of("fc450(2017)|@g/rider_body-2026 Flannel-Red.png|@Dew Racing TM/fc450v2016-@DrDewRacing- Dew Racing TM - Blank.png|@w/wheels-2026 @DrDewRacing Dunlop MX32- Black Red.png|@h/rider_head-@DrDewRacing Fox V3- Black Crow.png") == standings::kTm &&
+              Of("fc450(2017)|@g/rider_body-a.png|@Dew Racing TM/fc450v2016-@DrDewRacing- Blank.png||") == standings::kTm &&
+              Of("fc450(2017)|@g/rider_body-a.png|@x/fc450v2016-Factory TM.png||") == standings::kTm,
           "the bike skin's maker first (not the gear's, the wheels' or the helmet's), else the model's");
     Check(Of("250sxf(2018)|@g/rider_body-a.png|@Honda Pack/250sxfv2016-Yamaha replica.png||") == standings::kYamaha &&
               Of("fc450(2018)|@g/rider_body-a.png|@skins/fc450v2016-Beta version 2.png||") == standings::kHusqvarna &&
@@ -117,6 +120,31 @@ int main()
               Of("250sxf(2018)|@g/rider_body-a.png|@2023 Covenant Racing/250sxfv2016-2023 CR SX Yamaha-233.png||") == standings::kYamaha &&
               Of("250sxf(2018)|@g/rider_body-a.png|@Kit/250sxfv2016-MC 2026 Kit.png||") == standings::kKtm,
           "the models' own names in a skin's: yz, crf, kx, rm-z, sx-f; mc/cr only with a size; never SX (supercross), CR (Covenant Racing) or a year");
+    Check(Of("fc450(2018)|@g/rider_body-a.png|@Kit/fc450v2016-2026 TM 450 Fi Corse.png||") == standings::kTm &&
+              Of("250sxf(2018)|@g/rider_body-a.png|@Kit/250sxfv2016-250Fi factory.png||") == standings::kTm &&
+              Of("250sxf(2018)|@g/rider_body-a.png|@Kit/250sxfv2016-EN 300 kit.png||") == standings::kTm &&
+              Of("250sxf(2018)|@g/rider_body-a.png|@Kit/250sxfv2016-MX 250 kit.png||") == standings::kKtm &&
+              Of("fc450(2018)|@g/rider_body-a.png|@Kit/fc450v2016-RX 450 factory.png||") == standings::kBeta &&
+              Of("fc450(2018)|@g/rider_body-a.png|@Kit/fc450v2016-2027 450 RXF.png||") == standings::kBeta &&
+              Of("250sxf(2018)|@g/rider_body-a.png|@Kit/250sxfv2016-RR 300 race.png||") == standings::kBeta &&
+              Of("250sxf(2018)|@g/rider_body-a.png|@Kit/250sxfv2016-X-Trainer.png||") == standings::kBeta &&
+              Of("250sxf(2018)|@g/rider_body-a.png|@Kit/250sxfv2016-SE 300 Factory.png||") == standings::kSherco &&
+              Of("fc450(2018)|@g/rider_body-a.png|@Kit/fc450v2016-450 SEF.png||") == standings::kSherco &&
+              Of("250sxf(2018)|@g/rider_body-a.png|@Kit/250sxfv2016-TF 250-X.png||") == standings::kTriumph &&
+              Of("fc450(2018)|@g/rider_body-a.png|@Kit/fc450v2016-Desmo450 MX.png||") == standings::kDucati &&
+              Of("fc450(2018)|@g/rider_body-a.png|@Kit/fc450v2016-XXF 450 2026.png||") == standings::kFantic &&
+              Of("250sxf(2018)|@g/rider_body-a.png|@Kit/250sxfv2016-XX 125.png||") == standings::kFantic &&
+              Of("250sxf(2018)|@g/rider_body-a.png|@Fantic Factory/250sxfv2016-Blank.png||") == standings::kFantic &&
+              Of("fc450(2018)|@g/rider_body-a.png|@Kit/fc450v2016-SE Blue.png||") == standings::kHusqvarna &&
+              Of("fc450(2018)|@g/rider_body-a.png|@Kit/fc450v2016-Team XX.png||") == standings::kHusqvarna &&
+              Of("fc450(2018)|@g/rider_body-a.png|@Kit/fc450v2016-Desmo250 EDX.png||") == standings::kDucati &&
+              Of("fc450(2018)|@g/rider_body-a.png|@Kit/fc450v2016-Desmo 450 MX Factory.png||") == standings::kDucati &&
+              Of("fc450(2018)|@g/rider_body-a.png|@Kit/fc450v2016-450 EDS.png||") == standings::kDucati &&
+              Of("fc450(2018)|@g/rider_body-a.png|@Kit/fc450v2016-Stark Varg MX 1.2.png||") == standings::kStark &&
+              Of("fc450(2018)|@g/rider_body-a.png|@Kit/fc450v2016-VargEX Alpha.png||") == standings::kStark &&
+              Of("fc450(2018)|@Stark Future/fc450v2016-Blank.png||") == standings::kStark &&
+              Of("fc450(2018)|@g/rider_body-a.png|@Kit/fc450v2016-Starkey Blue.png||") == standings::kHusqvarna,
+          "the smaller makers' models: TM Fi/EN (not MX 250), Beta RX/RXF/RR/Xtrainer, Sherco SE/SEF, Triumph TF, Ducati Desmo, Fantic XX/XXF; none without a size");
     standings::Feed(8, batch);  // (another recording's: ignored)
     Check(standings::Current(b, version), "states of another recording are left out");
 

@@ -29,7 +29,8 @@ void NewRace(unsigned serial, const std::vector<std::string>& numbers, const std
 
 // The makers the board colours a rider's arrow by: the one its bike skin's name says (most ride the same
 // model - a KTM 250, a Husqvarna 450 - with another maker's skin), else the bike's model's.
-enum Maker { kMakerUnknown, kKtm, kHonda, kYamaha, kKawasaki, kSuzuki, kHusqvarna, kGasGas, kTm, kBeta, kSherco, kTriumph, kDucati };
+enum Maker { kMakerUnknown, kKtm, kHonda, kYamaha, kKawasaki, kSuzuki, kHusqvarna, kGasGas, kTm, kBeta, kSherco, kTriumph, kDucati,
+             kFantic, kStark, kMakerCount };
 Maker MakerOf(const std::string& bike);
 
 // Riders' states as read from the recording, in order: its place in the list, where (game units), when

@@ -640,12 +640,12 @@ constexpr float kStandingsLogoHeight = 84.0f;  // (drawn up to 54 x the board's 
 DecodedImage g_standingsLogoTotmImage;
 AtlasImage   g_standingsLogoTotm;
 constexpr float kStandingsLogoTotmHeight = 84.0f;
-// The bike makers' logos (maker_logos_png.h: a 3 x 4 grid, each on a rounded box of its own colour), by
-// standings::Maker (1 KTM .. 12 Ducati), drawn beside a rider's number in the Top of the Moto skin.
+// The bike makers' logos (maker_logos_png.h: a 3 x 5 grid, each on a rounded box of its own colour), by
+// standings::Maker (1 KTM .. 14 Stark), drawn beside a rider's number in the Top of the Moto skin.
 DecodedImage g_makerLogosImage;
-AtlasImage   g_makerLogo[13];
+AtlasImage   g_makerLogo[standings::kMakerCount];
 constexpr float kMakerLogoHeight = 26.0f;  // (a box's height in the atlas: drawn 17 x the board's size, kept sharp bigger)
-AtlasImage   g_makerLogoBig[13];           // (the popups' copy: drawn 29 x their size - from the small one, blurred)
+AtlasImage   g_makerLogoBig[standings::kMakerCount];           // (the popups' copy: drawn 29 x their size - from the small one, blurred)
 constexpr float kMakerLogoBigHeight = 72.0f;
 // The standings' FINAL LAP (FinalLapWords): its letters' fill and, apart, the outline round them - drawn
 // separately, so the fill can flash while the outline stays. Made large from the board's own face (Oswald),
@@ -1238,12 +1238,12 @@ bool BuildAtlas(GLuint texture, float scale)
             if (above->valid)
                 top = std::max(top, static_cast<int>(std::lround(above->v1 * kAtlasSize)) + 2);
         if (DecodePng(kMakerLogosPng, sizeof kMakerLogosPng, g_makerLogosImage) && g_makerLogosImage.w == 3 * 168 &&
-            g_makerLogosImage.h == 4 * 88) {
+            g_makerLogosImage.h == (standings::kMakerCount + 1) / 3 * 88) {
             const double k = kMakerLogoHeight * scale / 80.0;  // (the grid shrunk so a box is that tall)
             const int w = static_cast<int>(std::lround(g_makerLogosImage.w * k)), h = static_cast<int>(std::lround(g_makerLogosImage.h * k));
             if (h > 8 && w + 2 <= kAtlasSize && top + h + 2 <= kAtlasSize) {
                 PlaceImage(g_makerLogosImage, rgba, 1, top, w, h);
-                for (int m = 1; m <= 12; ++m) {
+                for (int m = 1; m < standings::kMakerCount; ++m) {
                     const int col = (m - 1) % 3, row = (m - 1) / 3;
                     AtlasImage& logo = g_makerLogo[m];
                     logo.valid = true;
@@ -1260,7 +1260,7 @@ bool BuildAtlas(GLuint texture, float scale)
                 const int wb = static_cast<int>(std::lround(g_makerLogosImage.w * kb)), hb = static_cast<int>(std::lround(g_makerLogosImage.h * kb));
                 if (left + wb + 2 <= kAtlasSize && top + hb + 2 <= kAtlasSize) {
                     PlaceImage(g_makerLogosImage, rgba, left, top, wb, hb);
-                    for (int m = 1; m <= 12; ++m) {
+                    for (int m = 1; m < standings::kMakerCount; ++m) {
                         const int col = (m - 1) % 3, row = (m - 1) / 3;
                         AtlasImage& logo = g_makerLogoBig[m];
                         logo.valid = true;
@@ -7603,6 +7603,8 @@ uint32_t MakerColour(int maker)
         Rgba(0, 88, 176, 1.0f),     // Sherco
         Rgba(196, 198, 206, 1.0f),  // Triumph
         Rgba(250, 42, 85, 1.0f),    // Ducati (#FA2A55, red-pink: told apart from Honda's)
+        Rgba(217, 39, 29, 1.0f),    // Fantic (its logo's red)
+        Rgba(214, 160, 76, 1.0f),   // Stark (its logo's gold)
     };
     return maker >= 0 && maker < static_cast<int>(sizeof kColours / sizeof kColours[0]) ? kColours[maker] : kColours[0];
 }
@@ -7994,12 +7996,14 @@ void StandingsFrame(HWND window, double now)
         board.phase = standings::kRunning;
         // ("many" in it: 14 riders, you 9th, the last one a lap down - for the pages and the relative view.)
         const bool many = testBoard.find("many") != std::string::npos;
-        const int riders = many ? 14 : 5;
+        // ("makers" in it: one rider on each maker's bike, KTM first - every logo and colour.)
+        const bool makers = testBoard.find("makers") != std::string::npos;
+        const int riders = makers ? standings::kMakerCount - 1 : many ? 14 : 5;
         for (int i = 0; i < riders; ++i) {
             standings::Row r;
             r.name = kNames[i % 5];
             r.number = many && i >= 5 ? std::to_string(200 + i) : kNumbers[i % 5];
-            r.maker = kMakers[i % 5];
+            r.maker = makers ? standings::kMakerCount - 1 - i : kMakers[i % 5];  // (Fantic first)
             r.slot = i;
             r.gap = i * 1.734;
             r.best = 61.2 + i * 0.4;
@@ -8500,7 +8504,7 @@ void StandingsFrame(HWND window, double now)
             // (The maker's logo on its box, 2:1 as the boxes are drawn; not known: its arrow.)
             const float badgeW = U(34), badgeX = tagX + tagW + U(3);
             if (badge < 1.0f) {
-                const AtlasImage* logo = r.maker >= 1 && r.maker <= 12 && g_makerLogo[r.maker].valid ? &g_makerLogo[r.maker] : nullptr;
+                const AtlasImage* logo = r.maker >= 1 && r.maker < standings::kMakerCount && g_makerLogo[r.maker].valid ? &g_makerLogo[r.maker] : nullptr;
                 if (logo) {
                     Quad(badgeX, tagY, badgeX + badgeW, tagY + tagH, logo->u0, logo->v0, logo->u1, logo->v1, White(1.0f - badge));
                 } else {
@@ -8827,8 +8831,8 @@ void BuildStandingsPopup(const StandingsPopup& p, float t, double show, float x,
             const float w = U(58) * pop, h = U(29) * pop;
             const float cx = X(41, 28) + plateDx, cy = y + U(28);
             const float x0 = std::round(cx - w * 0.5f), y0 = std::round(cy - h * 0.5f);
-            const AtlasImage* logo = p.maker >= 1 && p.maker <= 12 && g_makerLogoBig[p.maker].valid ? &g_makerLogoBig[p.maker]
-                                     : p.maker >= 1 && p.maker <= 12 && g_makerLogo[p.maker].valid  ? &g_makerLogo[p.maker] : nullptr;
+            const AtlasImage* logo = p.maker >= 1 && p.maker < standings::kMakerCount && g_makerLogoBig[p.maker].valid ? &g_makerLogoBig[p.maker]
+                                     : p.maker >= 1 && p.maker < standings::kMakerCount && g_makerLogo[p.maker].valid  ? &g_makerLogo[p.maker] : nullptr;
             if (logo)
                 Quad(x0, y0, x0 + std::round(w), y0 + std::round(h), logo->u0, logo->v0, logo->u1, logo->v1, White(Clamp(pop, 0.0f, 1.0f)));
             else
@@ -8869,7 +8873,7 @@ void PopupsFrame(HWND window, double now)
         const size_t colon = test.find(':');
         StandingsPopup p;
         p.holeshot = test.compare(0, 8, "holeshot") == 0;
-        p.maker = standings::kYamaha;
+        p.maker = test.find("makers") != std::string::npos ? standings::kFantic : standings::kYamaha;
         p.number = "32";
         p.name = "Jordan Wells";
         p.lap = 61.2;

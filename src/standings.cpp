@@ -510,9 +510,12 @@ Maker NamedIn(const std::string& text, size_t& at)
         { "kawasaki", kKawasaki, false }, { "suzuki", kSuzuki, false },      { "husqvarna", kHusqvarna, false },
         { "husky", kHusqvarna, true },    { "husq", kHusqvarna, false },     { "gasgas", kGasGas, false },
         { "gas gas", kGasGas, false },    { "sherco", kSherco, false },      { "triumph", kTriumph, false },
-        { "ducati", kDucati, false },     { "dewcati", kDucati, false },     { "kawi", kKawasaki, true },
+        { "ducati", kDucati, false },     { "dewcati", kDucati, false },     { "fantic", kFantic, false },
+        { "stark", kStark, true },        { "varg", kStark, true },
+        { "kawi", kKawasaki, true },
         { "yammie", kYamaha, true },      { "zook", kSuzuki, true },         { "tm racing", kTm, false },
-        { "tm moto", kTm, false },        { "tm", kTm, true },               { "beta", kBeta, true },
+        { "tm moto", kTm, false },        { "racing tm", kTm, true },        { "tm", kTm, true },
+        { "beta", kBeta, true },
     };
     const auto Letter = [&](size_t i) { return i < text.size() && std::isalnum(static_cast<unsigned char>(text[i])); };
     const auto Then = [&](size_t i, const char* word) { return text.compare(i, std::strlen(word), word) == 0; };
@@ -521,9 +524,14 @@ Maker NamedIn(const std::string& text, size_t& at)
     for (const Name& n : kNames) {
         const size_t len = std::strlen(n.word);
         for (size_t p = text.find(n.word); p != std::string::npos && p < at; p = text.find(n.word, p + 1)) {
-            const bool model = n.maker == kTm && n.whole;  // ("tm" alone: a model's number after it)
-            const size_t after = p + len + (Then(p + len, " ") ? 1 : 0);
-            if (model ? (p > 0 && Letter(p - 1)) || !(after < text.size() && std::isdigit(static_cast<unsigned char>(text[after])))
+            // ("tm" alone: a model's number after it, or the end of the name or of a part of it - "Dew
+            // Racing TM - Blank", the folder "@Dew Racing TM" - never a word after it: "TM Designs".)
+            const bool model = n.maker == kTm && n.whole && len == 2;
+            size_t after = p + len;
+            while (after < text.size() && text[after] == ' ')
+                ++after;
+            const bool ends = after >= text.size() || std::strchr("-_./|()#", text[after]) != nullptr;
+            if (model ? (p > 0 && Letter(p - 1)) || !(std::isdigit(static_cast<unsigned char>(after < text.size() ? text[after] : 'x')) || ends)
                       : n.whole && ((p > 0 && Letter(p - 1)) || Letter(p + len)))
                 continue;
             if (n.maker == kBeta && (Then(p + len, " version") || Then(p + len, " test") || Then(p + len, " build") ||
@@ -537,10 +545,14 @@ Maker NamedIn(const std::string& text, size_t& at)
     // The models' own names, as words of their own ("2026 GPF YZ250F", "KX450 replica", "Platinum SX-F"):
     // the ones only a bike can be anywhere - yz, crf, kx, rmz, sxf, exc - and the short ones that are also
     // other things (CR: Covenant Racing; FC, MC, TC, TE, EX, RM) only with an engine size on them ("cr250",
-    // "FC 450"). Never "SX" alone: that's supercross.
+    // "FC 450"). Never "SX" alone: that's supercross. The smaller makers' too: TM's Fi and EN ("250 Fi",
+    // "EN 300" - not MX 250, any maker's class), Beta's RX/RXF/RR and Xtrainer, Sherco's SE/SEF/SHX,
+    // Triumph's TF ("TF 250-X"), Ducati's Desmo ("Desmo450 MX", "Desmo250 EDX") and EDX/EDS, Fantic's
+    // XX/XXF/XE/XEF/XMF, Stark's Varg ("Varg MX", "VargEX") - each but Xtrainer, Desmo and Varg with a size
+    // before or after it.
     const auto Size = [](const std::string& digits) {
         static const char* kSizes[] = { "50", "65", "85", "105", "112", "125", "144", "150", "200", "250", "300",
-                                        "350", "390", "400", "450", "500", "501", "505" };
+                                        "310", "350", "390", "400", "430", "450", "480", "500", "501", "505" };
         for (const char* k : kSizes)
             if (digits == k)
                 return true;
@@ -574,6 +586,9 @@ Maker NamedIn(const std::string& text, size_t& at)
             digits.pop_back();  // ("yz450f", "kx250f": the size, then a letter)
         const std::string nextSize = next.substr(0, next.find_first_not_of("0123456789"));  // ("MC 250F")
         const bool sized = sizedBefore || Size(digits) || (letters == std::string::npos && Size(nextSize));
+        const bool sizedPrev = w > 0 && words[w - 1].second.find_first_not_of("0123456789") == std::string::npos &&
+                               Size(words[w - 1].second);  // ("250 Fi", "450 RXF")
+        const bool sizedAny = sized || sizedPrev;
         Maker m = kMakerUnknown;
         if (code == "yz" || code == "yzf" || code == "yzfx" || code == "yzx")
             m = kYamaha;
@@ -589,6 +604,21 @@ Maker NamedIn(const std::string& text, size_t& at)
             m = kHusqvarna;
         else if ((code == "mc" || code == "ex" || code == "mcf") && sized)
             m = kGasGas;
+        else if ((code == "fi" || code == "en") && sizedAny)
+            m = kTm;
+        else if (((code == "rx" || code == "rxf" || code == "rr") && sizedAny) || code == "xtrainer" ||
+                 (code == "x" && next == "trainer"))
+            m = kBeta;
+        else if ((code == "se" || code == "sef" || code == "shx") && sizedAny)
+            m = kSherco;
+        else if (code == "tf" && sizedAny)
+            m = kTriumph;
+        else if (code == "desmo" || ((code == "edx" || code == "eds") && sizedAny))
+            m = kDucati;
+        else if (code.compare(0, 4, "varg") == 0)  // ("Varg", "VargMX")
+            m = kStark;
+        else if ((code == "xx" || code == "xxf" || code == "xe" || code == "xef" || code == "xmf") && sizedAny)
+            m = kFantic;
         if (m) {
             at = words[w].first;
             best = m;
