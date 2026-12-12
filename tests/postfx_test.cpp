@@ -20,6 +20,10 @@
 //               in that variable), its bolt white-hot against the sky and its flash lighting the clouds
 //     shadows   screen-space sun shadows only: the object shades the ground beside it
 //     offscreen shadow maps: a tower behind the camera shades the ground in view
+//     hilltilt  third person up a 30 degree climb, the chase camera's look fixed: Hill tilt turns it up (the
+//               horizon lower; MXCAM_TEST_HILL=0 for the setting off, MXCAM_TEST_HILL_HORIZON its row to beat)
+//               (MXCAM_TEST_HILL_GROUND=1: the mod given a heightmap with the slope in it - the tilt then starts as the hill
+//               comes up, before the climb)
 //     fewfar      crowdfar with only 16 of its people, all far off (a supercross track's flaggers and
 //               cameramen): drawn again for their depth (a crowd's thousands aren't)
 //     softhaze    treeghost with the block's picture soft all over (alpha a quarter): taken for haze
@@ -525,6 +529,8 @@ int main(int argc, char** argv)
         settings = base + "[Other]\nHidePitBoard=1\n";
     else if (mode == "dof")
         settings = base.replace(base.find("DepthOfField=0"), 14, "DepthOfField=1\nDofFocus=60");
+    else if (mode == "hilltilt")  // third person up a 30 degree climb: the chase camera tilted up (MXCAM_TEST_HILL: the setting)
+        settings = base + "[Camera]\nHillTilt=" + (getenv("MXCAM_TEST_HILL") ? getenv("MXCAM_TEST_HILL") : "1") + "\n";
     else if (mode == "motion")  // the helmet cam off: its smoothing would take most of the turning out
         settings = "[General]\nEnabled=0\n" + base.replace(base.find("MotionBlur=0"), 12, "MotionBlur=1");
     else if (mode != "defaults") {
@@ -1500,6 +1506,31 @@ int main(int argc, char** argv)
             gl.UniformMatrix4fv(oMv, 1, GL_FALSE, wallView);
             const float brick[3] = { 0.5f, 0.2f, 0.15f };
             gl.Uniform3fv(oColor, 1, brick);
+            gl.BindVertexArray(arrays[1]);
+            p_glDrawElements(GL_TRIANGLES, 36, GL_UNSIGNED_SHORT, nullptr);
+        }
+
+        // hilltilt: your rider climbing a 30 degree slope away from the camera at 8 m/s (after a level
+        // half second), the game's chase camera following 2.8 m behind at its own fixed downward look - as
+        // MX Simulator's does. (The ground stays the flat grid: only the way your rider goes matters.)
+        if (mode == "hilltilt" && rider) {
+            LARGE_INTEGER nowCount;
+            QueryPerformanceCounter(&nowCount);
+            const float elapsed = static_cast<float>(double(nowCount.QuadPart - runStart.QuadPart) / double(frequency.QuadPart));
+            const float level = 8.0f * (std::min)(elapsed, 0.5f), up = 8.0f * (std::max)(elapsed - 0.5f, 0.0f);
+            const float along = level + up * 0.866f, high = up * 0.5f;
+            MakeView(0, 1.6f + high, -along, 12.0f, 0.0f, view);
+            const float facing[9] = { 1, 0, 0,  0, 1, 0,  0, 0, 1 };
+            Rider(facing, 0.0f, 0.9f + high, -2.8f - along);
+            // (A red block on the rider, to see where it is in the picture: the tilt pivots round it.)
+            gl.UseProgram(object);
+            gl.UniformMatrix4fv(oProj, 1, GL_FALSE, projection);
+            const float block[16] = { 0.4f, 0, 0, 0,  0, 0.4f, 0, 0,  0, 0, 0.4f, 0,  0.0f, 0.9f + high, -2.8f - along, 1 };
+            float blockView[16];
+            Mul(view, block, blockView);
+            gl.UniformMatrix4fv(oMv, 1, GL_FALSE, blockView);
+            const float red[3] = { 1.0f, 0.0f, 0.0f };
+            gl.Uniform3fv(oColor, 1, red);
             gl.BindVertexArray(arrays[1]);
             p_glDrawElements(GL_TRIANGLES, 36, GL_UNSIGNED_SHORT, nullptr);
         }
@@ -3490,6 +3521,33 @@ int main(int argc, char** argv)
         const bool off = getenv("MXCAM_TEST_TAGS_OFF") != nullptr;
         Check(off ? white < 20 : white > 60, "the riders in sight have their names over them");
         Check(onWall == 0, "nothing shows through the wall");
+    } else if (mode == "hilltilt") {
+        // Looking up, the far edge of the ground (the horizon) sits lower in the picture: the first row down a
+        // column clear of the HUD squares that isn't the sky's colour.
+        int horizon = H;
+        for (int y = 0; y < H && horizon == H; ++y) {
+            const Pixel p = At(W * 3 / 4, y);
+            if (std::abs(p.r - 102) > 12 || std::abs(p.g - 153) > 12 || std::abs(p.b - 217) > 12)
+                horizon = y;
+        }
+        printf("    hill tilt: the horizon %d rows from the top (of %d)\n", horizon, H);
+        // Where your rider is in the picture (the red block's middle row): the camera swings round it, so it
+        // stays where the setting off has it.
+        long rows = 0, count = 0;
+        for (int y = 0; y < H; ++y)
+            for (int x = W / 4; x < W * 3 / 4; ++x) {
+                const Pixel p = At(x, y);
+                if (p.r > p.g + 60 && p.r > p.b + 60) {
+                    rows += y;
+                    ++count;
+                }
+            }
+        const int riderRow = count > 0 ? static_cast<int>(rows / count) : -1;
+        printf("    hill tilt: your rider (the red block) at row %d (%ld pixels)\n", riderRow, count);
+        if (const char* expect = getenv("MXCAM_TEST_HILL_RIDER_ROW"))
+            Check(count > 0 && std::abs(riderRow - atoi(expect)) <= 6, "hill tilt: your rider stays where it was in the picture");
+        if (const char* expect = getenv("MXCAM_TEST_HILL_HORIZON"))  // (the setting off's row: tilted up, it must be lower)
+            Check(horizon > atoi(expect) + 20, "hill tilt: the chase camera looks further up the climb");
     } else if (mode == "thirdperson") {
         // The light starts at the rider's bike, not at the camera behind it.
         // (The bike is turned 30 degrees to the right, so its beam is right of the middle.)

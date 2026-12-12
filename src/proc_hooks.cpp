@@ -719,11 +719,17 @@ bool StandsDown(const Config& cfg)
     return down;
 }
 bool LookOnly(const Config& cfg) { return (!cfg.enabled || StandsDown(cfg)) && cfg.controllerLook; }
+bool HillTiltOn(const Config& cfg);
+void PitchViewUp(double m[16], double deg);
+bool InverseAffine(const double m[16], double out[16]);
+bool HillTiltAlone();
+double HillTiltNow();
 // Whether the frame's view may be corrected at all (the mod, the look keys alone, or the replay cameras -
 // their own setting, the first person mod off).
 bool Correcting(const Config& cfg)
 {
-    return (cfg.enabled && !StandsDown(cfg)) || LookOnly(cfg) || cfg.replayCameras || cfg.replayThirdLock || replayui::TurnsView() || replay::WheelCamera();
+    return (cfg.enabled && !StandsDown(cfg)) || LookOnly(cfg) || cfg.replayCameras || cfg.replayThirdLock || replayui::TurnsView() ||
+           replay::WheelCamera() || HillTiltOn(cfg);
 }
 
 // A rotation-only view drawn before the camera is known this frame: if it is the closest yet to
@@ -733,6 +739,8 @@ void ConsiderSkyRotation(const double view[16])
 {
     if (g_camera.capturedThisFrame || !g_camera.haveCorrection)
         return;
+    if (HillTiltAlone())
+        return;  // (the hill tilt alone: the same look up whichever way the view turns - last frame's holds)
     const bool replay = replay::Corrects(replay::Current()) || replayui::TurnsView();
     const bool lookOnly = !replay && LookOnly(GetConfig());
     const double angle = replay ? replay::AngleToCameraDeg(view)
@@ -748,6 +756,8 @@ void ConsiderSkyRotation(const double view[16])
                          : lookOnly ? camera::LookOnlyPreview(view, g_camera.rotationOnly)
                          : camera::PreviewRotation(view, g_camera.rotationOnly);
     if (previewed) {
+        if (lookOnly && HillTiltNow() > 0.0)
+            PitchViewUp(g_camera.rotationOnly, HillTiltNow());  // (the look keys' preview, tilted up as last frame was)
         g_camera.havePreview = true;
         g_camera.skyAngle = angle;
         ++g_camera.previews;
@@ -800,6 +810,230 @@ void OrbitOwnRider(const double view[16], double correction[16])
         camera::OrbitLook(view, rider, correction);
 }
 
+// ---- Hill tilt (Config::hillTilt): third person, riding ----------------------------------------------
+// The game's chase camera keeps its own downward look whatever the ground does, so up a steep hill it
+// stares into the slope. This tilts it up by the hill ahead: the track's own heightmap (read once a track
+// while the setting is on) along the way the camera looks, from 3 m behind your rider to 12 m ahead of it,
+// its slope fitted - so the view starts lifting as the hill comes up and levels out over the crest, in step
+// with the ground rather than after you've climbed it. A jump's face is too short to count for much in that
+// stretch, and in the air (well over the ground) it lets go. Less a few degrees (a gentle rise isn't a
+// hill), times the setting, at most 25 degrees, and never so far that your rider drops into the bottom 15%
+// of the screen. (No heightmap to be had: your rider's own climb, as it goes.) Off: nothing of this runs.
+struct HillTiltState {
+    double deg = 0;          // the tilt now (degrees, up)
+    double target = 0;       // what it's easing toward
+    double slope = 0;        // the ground's slope ahead (degrees; the climb's, without a heightmap)
+    double applied = 0;      // the tilt put on the view this frame (less than deg where the camera would touch the ground)
+    double lastAt = -1;      // when it was last stepped
+    double climbFor = 0;     // (no heightmap) seconds climbing steeply
+    bool   alone = false;    // this frame's correction is the tilt alone (no look keys): the sky keeps it
+    bool   logged = false;
+} g_hillTilt;
+constexpr double kHillTiltMaxDeg = 25.0, kHillTiltFromDeg = 6.0;
+constexpr double kHillBehindM = 3.0, kHillAheadM = 12.0, kHillAirM = 2.5;
+bool HillTiltAlone() { return g_hillTilt.alone; }
+double HillTiltNow() { return GetConfig().hillTilt > 0.0 ? g_hillTilt.applied : 0.0; }
+
+// The loaded track's heightmap (the game's u_heights, read with tilled dirt's: ReadHeightsForTilled): world
+// x = column x spacing, z = row x spacing, its values the ground's height (game units).
+struct HillField {
+    std::vector<float> heights;
+    int    w = 0, h = 0;
+    double spacing = 0;
+    double originX = 0, originZ = 0;  // where its corner is (0 but in tests)
+    bool   tried = false;  // read (or found unreadable) for this track
+} g_hillField;
+// (For tests: MXCAM_TEST_HILL_GROUND=1 - postfx_test's hilltilt ground: level for z > -6.8, then rising at 30
+// degrees toward -z; 1 unit a texel over x -100..100, z -200..50.)
+void TestHillField()
+{
+    static const bool test = GetEnvironmentVariableA("MXCAM_TEST_HILL_GROUND", nullptr, 0) > 0;
+    if (!test || g_hillField.w > 0)
+        return;
+    HillField& f = g_hillField;
+    f.w = 201;
+    f.h = 251;
+    f.spacing = 1.0;
+    f.originX = -100.0;
+    f.originZ = -200.0;
+    f.tried = true;
+    f.heights.resize(static_cast<size_t>(f.w) * f.h);
+    for (int j = 0; j < f.h; ++j)
+        for (int i = 0; i < f.w; ++i) {
+            const double z = f.originZ + j;
+            f.heights[static_cast<size_t>(j) * f.w + i] = static_cast<float>(z < -6.8 ? (-6.8 - z) * 0.57735 : 0.0);
+        }
+}
+bool HillTiltWantsHeights() { return GetConfig().hillTilt > 0.0 && !g_hillField.tried; }
+void HillTiltNewTrack() { g_hillField = HillField{}; }
+bool HillGroundAt(double x, double z, double& y)
+{
+    const HillField& f = g_hillField;
+    if (f.w < 2 || f.h < 2 || f.spacing <= 0)
+        return false;
+    const double fx = (x - f.originX) / f.spacing, fz = (z - f.originZ) / f.spacing;
+    if (!(fx >= 0 && fz >= 0 && fx < f.w - 1 && fz < f.h - 1))
+        return false;
+    const int i = static_cast<int>(fx), j = static_cast<int>(fz);
+    const double tx = fx - i, tz = fz - j;
+    const auto H = [&](int a, int b) { return static_cast<double>(f.heights[static_cast<size_t>(b) * f.w + a]); };
+    y = (H(i, j) * (1 - tx) + H(i + 1, j) * tx) * (1 - tz) + (H(i, j + 1) * (1 - tx) + H(i + 1, j + 1) * tx) * tz;
+    return true;
+}
+
+bool HillTiltOn(const Config& cfg)
+{
+    // (Asked for every draw while on: worked out once a frame.)
+    static unsigned frame = ~0u;
+    static bool on = false;
+    if (frame != g_frameNumber) {
+        frame = g_frameNumber;
+        on = cfg.hillTilt > 0.0 && !(cfg.enabled && !StandsDown(cfg)) && replay::Current() == replay::Mode::Off &&
+             postfx::ThirdPersonCamera() && !gamertags::Watching();
+    }
+    return cfg.hillTilt > 0.0 && on;
+}
+
+// The ground's slope ahead (degrees up) along the camera's level heading: a line fitted to the heightmap from
+// kHillBehindM behind your rider to kHillAheadM ahead. False without a heightmap, or your rider off it.
+bool HillSlopeAhead(const double view[16], const double rider[3], double perMetre, double& slopeDeg, bool& inAir)
+{
+    // The camera's forward in the world (its view's third row, negated), level.
+    double fx = -view[2], fz = -view[10];
+    const double length = std::sqrt(fx * fx + fz * fz);
+    if (length < 1e-6)
+        return false;
+    fx /= length;
+    fz /= length;
+    double ground = 0;
+    if (!HillGroundAt(rider[0], rider[2], ground))
+        return false;
+    inAir = rider[1] - ground > kHillAirM * perMetre;
+    double sx = 0, sy = 0, sxx = 0, sxy = 0;
+    int n = 0;
+    for (double d = -kHillBehindM; d <= kHillAheadM + 1e-9; d += 1.0) {
+        double y = 0;
+        if (!HillGroundAt(rider[0] + fx * d * perMetre, rider[2] + fz * d * perMetre, y))
+            continue;
+        const double x = d * perMetre;
+        sx += x;
+        sy += y;
+        sxx += x * x;
+        sxy += x * y;
+        ++n;
+    }
+    const double denominator = n * sxx - sx * sx;
+    if (n < 8 || std::fabs(denominator) < 1e-12)
+        return false;
+    slopeDeg = std::atan((n * sxy - sx * sy) / denominator) * 180.0 / 3.14159265358979;
+    return true;
+}
+
+// The tilt this frame (degrees), stepped once a frame while the setting is on.
+double StepHillTilt(const Config& cfg, bool on, const double view[16])
+{
+    HillTiltState& h = g_hillTilt;
+    const double now = camera::ContentTime();
+    const double dt = h.lastAt > 0 ? now - h.lastAt : 0.0;
+    h.lastAt = now;
+    if (dt <= 0.0 || dt > 0.25) {  // paused, loading, a menu: start level
+        const bool logged = h.logged;
+        h = HillTiltState{};
+        h.lastAt = now;
+        h.logged = logged;
+        return 0.0;
+    }
+    double target = 0.0, rider[3], velocity[3];
+    const double perMetre = postfx::GameUnitsPerMetre() > 0 ? postfx::GameUnitsPerMetre() : 3.2808;
+    h.slope = 0.0;
+    TestHillField();
+    if (on && postfx::OwnRiderWorld(rider)) {
+        bool inAir = false;
+        double slope = 0;
+        if (HillSlopeAhead(view, rider, perMetre, slope, inAir)) {
+            h.slope = slope;
+            h.climbFor = 0.0;
+            if (!inAir)
+                target = (slope - kHillTiltFromDeg) * cfg.hillTilt;
+        } else if (postfx::OwnRiderVelocity(velocity)) {
+            // (No heightmap: the way your rider goes, once it has climbed steeply a moment.)
+            const double vUp = velocity[1];
+            const double level = std::sqrt(velocity[0] * velocity[0] + velocity[2] * velocity[2]);
+            const double climb = std::atan2(vUp, level) * 180.0 / 3.14159265358979;
+            h.slope = climb;
+            h.climbFor = level > 2.0 * perMetre && climb > kHillTiltFromDeg ? h.climbFor + dt : 0.0;
+            if (h.climbFor >= 0.25)
+                target = (climb - kHillTiltFromDeg) * cfg.hillTilt;
+        }
+    }
+    target = std::fmax(0.0, std::fmin(target, kHillTiltMaxDeg));
+    h.target = target;
+    // Eased only enough to take the heightmap's texel steps out (about a fifth of a second): the slope ahead
+    // already rises and falls ahead of you.
+    h.deg += (target - h.deg) * (1.0 - std::exp(-dt * 6.0));
+    if (h.deg < 0.01 && target <= 0.0)
+        h.deg = 0.0;
+    if (!h.logged && h.deg > 3.0) {
+        h.logged = true;
+        Log("hill tilt: the chase camera tilted up on a climb (%.0f deg, the ground ahead %.0f deg%s; setting %.0f%%)", h.deg,
+            h.slope, g_hillField.w > 0 ? "" : ", from your rider's climb: no heightmap", cfg.hillTilt * 100.0);
+    }
+    return h.deg;
+}
+
+// m = (a look up by deg, about the eye) * m.
+void PitchViewUp(double m[16], double deg)
+{
+    const double a = deg * 3.14159265358979 / 180.0, c = std::cos(a), s = std::sin(a);
+    for (int col = 0; col < 4; ++col) {
+        const double y = m[col * 4 + 1], z = m[col * 4 + 2];
+        m[col * 4 + 1] = c * y + s * z;
+        m[col * 4 + 2] = -s * y + c * z;
+    }
+}
+
+// m = (the same look up, the camera swung round pivot - a point in m's eye space, your rider - so it stays
+// where it was in the picture) * m: the chase camera pivots about your rider, down behind it as it looks up.
+void PitchViewAbout(double m[16], double deg, const double pivot[3])
+{
+    for (int r = 0; r < 3; ++r)
+        m[12 + r] -= pivot[r];
+    PitchViewUp(m, deg);
+    for (int r = 0; r < 3; ++r)
+        m[12 + r] += pivot[r];
+}
+
+// The most of tilt the camera can swing down round pivot and stay kHillCameraClearM over the ground (the
+// heightmap's; none known: all of it). before: the correction it goes on top of; view: the game's.
+constexpr double kHillCameraClearM = 0.6;
+double HillTiltClear(const double view[16], const double before[16], const double pivot[3], double tilt)
+{
+    double toRaw[16], toWorld[16];
+    if (g_hillField.w < 2 || !InverseAffine(before, toRaw) || !InverseAffine(view, toWorld))
+        return tilt;
+    const double perMetre = postfx::GameUnitsPerMetre() > 0 ? postfx::GameUnitsPerMetre() : 3.2808;
+    const auto Clear = [&](double deg) {
+        // Where the eye goes (in before's eye space): pivot + R^-1 (-pivot).
+        const double a = deg * 3.14159265358979 / 180.0, c = std::cos(a), s = std::sin(a);
+        const double e[3] = { 0.0, pivot[1] + (c * -pivot[1] - s * -pivot[2]), pivot[2] + (s * -pivot[1] + c * -pivot[2]) };
+        double raw[3], world[3];
+        for (int r = 0; r < 3; ++r)
+            raw[r] = toRaw[r] * e[0] + toRaw[4 + r] * e[1] + toRaw[8 + r] * e[2] + toRaw[12 + r];
+        for (int r = 0; r < 3; ++r)
+            world[r] = toWorld[r] * raw[0] + toWorld[4 + r] * raw[1] + toWorld[8 + r] * raw[2] + toWorld[12 + r];
+        double ground = 0;
+        return !HillGroundAt(world[0], world[2], ground) || world[1] - ground >= kHillCameraClearM * perMetre;
+    };
+    if (Clear(tilt))
+        return tilt;
+    double low = 0.0, high = tilt;  // (as far as it goes and stays clear)
+    for (int i = 0; i < 8; ++i) {
+        const double mid = 0.5 * (low + high);
+        (Clear(mid) ? low : high) = mid;
+    }
+    return low;
+}
+
 // Returns the matrix to actually upload: value itself, or scratch holding C * value.
 const GLfloat* CorrectModelview(GLuint program, GLint location, GLsizei count, GLboolean transpose,
                                 const GLfloat* value, GLfloat* scratch)
@@ -844,7 +1078,9 @@ const GLfloat* CorrectModelview(GLuint program, GLint location, GLsizei count, G
         if (cfg.replayCameras || cfg.replayThirdLock || cfg.enabled || cfg.replayControls)
             replayMode = replay::Update(view, camera::ContentTime(), g_camera.correction, g_camera.rotationOnly);
         double lookYaw = 0, lookPitch = 0, lookRoll = 0, keyRoll = 0;
+        bool replayView = false;  // (the replay's free camera or keyframes: the hill tilt sits it out)
         if (replayui::FreeLookAngles(lookYaw, lookPitch, lookRoll)) {
+            replayView = true;
             // The replay's free camera aimed with the mouse (replayui): the view turned to that aim.
             g_camera.haveCorrection = replay::FreeLook(view, lookYaw, lookPitch, lookRoll, g_camera.correction, g_camera.rotationOnly);
             if (g_camera.haveCorrection) {
@@ -855,6 +1091,7 @@ const GLfloat* CorrectModelview(GLuint program, GLint location, GLsizei count, G
             DumpCall("^ CAMERA  replay free look: heading %.1f, elevation %.1f, roll %.1f deg", lookYaw * 57.29578, lookPitch * 57.29578,
                      lookRoll * 57.29578);
         } else if (replayui::KeyframeRoll(keyRoll)) {
+            replayView = true;
             // Keyframes played: the game's camera on its path, rolled as the keyframes were (it can't roll itself).
             g_camera.haveCorrection = replay::RollView(view, keyRoll, g_camera.correction, g_camera.rotationOnly);
             if (g_camera.haveCorrection) {
@@ -916,6 +1153,43 @@ const GLfloat* CorrectModelview(GLuint program, GLint location, GLsizei count, G
                          t.verticalOffset * 1000.0);
             } else {
                 DumpCall("^ CAMERA rejected (not a rigid view matrix)");
+            }
+        }
+        // Third person: the hill tilt, on top of the look keys' turn or alone (stepped every frame while it's
+        // on, so it eases back out).
+        g_hillTilt.alone = false;
+        g_hillTilt.applied = 0.0;
+        if (cfg.hillTilt > 0.0) {
+            const bool tiltOn = !replayView && replayMode == replay::Mode::Off && HillTiltOn(cfg);
+            const double tilt = StepHillTilt(cfg, tiltOn, view);
+            if (tiltOn && !lookOnly)
+                g_camera.haveCorrection = false;  // (nothing else turns the view: last frame's tilt isn't kept)
+            if (tiltOn && tilt > 0.0) {
+                if (!g_camera.haveCorrection) {
+                    for (int i = 0; i < 16; ++i)
+                        g_camera.correction[i] = g_camera.rotationOnly[i] = (i % 5 == 0) ? 1.0 : 0.0;
+                    g_hillTilt.alone = true;
+                }
+                // Swung round your rider (where the look keys' turn, if any, put it), kept off the ground.
+                double rider[3], pivot[3];
+                if (postfx::OwnRiderForLook(rider)) {
+                    const double* C = g_camera.correction;
+                    for (int r = 0; r < 3; ++r)
+                        pivot[r] = C[r] * rider[0] + C[4 + r] * rider[1] + C[8 + r] * rider[2] + C[12 + r];
+                    const double clear = HillTiltClear(view, g_camera.correction, pivot, tilt);
+                    g_hillTilt.applied = clear;
+                    PitchViewAbout(g_camera.correction, clear, pivot);
+                    PitchViewUp(g_camera.rotationOnly, clear);
+                } else {
+                    g_hillTilt.applied = tilt;
+                    PitchViewUp(g_camera.correction, tilt);
+                    PitchViewUp(g_camera.rotationOnly, tilt);
+                }
+                g_camera.haveCorrection = true;
+                NoteCorrectedCamera(view);
+                g_ground.awayDeg = LookAwayDeg(view);
+                g_terrain.lookingAway = g_ground.awayDeg > kLookAwayFillDeg || tilt > 3.0;
+                DumpCall("^ CAMERA  hill tilt: %.1f deg up%s", g_hillTilt.applied, g_hillTilt.alone ? "" : " (with the look keys)");
             }
         }
     } else if (!HasTranslation(value)) {
@@ -2732,6 +3006,7 @@ void NoteTerrainUniform(GLint location, GLsizei count, const GLfloat* value, int
             laptimer::NewTrack();     // (and the laps timed: the old track's)
             tilled::NewTrack();       // (and the tilled rows learnt on it)
             stadiumlights::NewTrack(); // (and its lamps)
+            HillTiltNewTrack();        // (and the hill tilt's heightmap)
             laptimer::SetTerrain(g_heightmapUpload[0][0]);  // (its spacing: which tracks it can be)
             g_variants.clear();
             g_loggedBigCasters = 0;  // (another track: log what's left out of it too)
@@ -2872,9 +3147,11 @@ void FillTerrain()
 // asks. (Some milliseconds, once, as a track first shows.)
 void ReadHeightsForTilled()
 {
-    const bool tilledWants = tilled::WantsHeights(), lightsWant = stadiumlights::WantsHeights();
-    if ((!tilledWants && !lightsWant) || !real_glGetUniformLocation || !real_glActiveTexture)
+    const bool tilledWants = tilled::WantsHeights(), lightsWant = stadiumlights::WantsHeights(), hillWants = HillTiltWantsHeights();
+    if ((!tilledWants && !lightsWant && !hillWants) || !real_glGetUniformLocation || !real_glActiveTexture)
         return;
+    if (hillWants)
+        g_hillField.tried = true;  // (once a track, whatever comes of it)
     const auto None = [&] {
         if (tilledWants)
             tilled::SetHeights(0, 0, 0);
@@ -2911,6 +3188,14 @@ void ReadHeightsForTilled()
     real_glActiveTexture(kTexture0Unit + g_activeUnit);
     const auto range = std::minmax_element(heights.begin(), heights.end());
     const float low = *range.first, high = *range.second;
+    if (hillWants && g_heightmapUpload[0][0] > 0) {  // (the hill tilt's own copy: the ground ahead of you)
+        g_hillField.heights = heights;
+        g_hillField.w = static_cast<int>(width);
+        g_hillField.h = static_cast<int>(height);
+        g_hillField.spacing = g_heightmapUpload[0][0];
+        Log("hill tilt: the track's heightmap for the ground ahead (%d x %d, %.2f units a texel)", static_cast<int>(width),
+            static_cast<int>(height), g_hillField.spacing);
+    }
     if (lightsWant) {
         const double world = g_heightmapUpload[0][0] > 0 && g_heightmapUpload[1][0] > 0 ? g_heightmapUpload[0][0] / g_heightmapUpload[1][0] : 0.0;
         stadiumlights::SetHeights(tilledWants ? heights : std::move(heights), static_cast<int>(width), static_cast<int>(height), low, high, world);
@@ -2938,6 +3223,7 @@ void FinishTerrainPass()
         laptimer::NewTrack();  // (the lap timer's track and laps too)
         tilled::NewTrack();    // (and the tilled rows)
         stadiumlights::NewTrack();  // (and its lamps)
+        HillTiltNewTrack();         // (and the hill tilt's heightmap)
         laptimer::SetTerrain(g_heightmapUpload[0][0]);
         g_variants.clear();
         g_mapProgram = g_program;
@@ -4616,7 +4902,7 @@ void StartTrace(double seconds)
                      "sh_real_body_along,marks_repressed,marks_repress_waiting,marks_others_cached,marks_ms,marks_window_still,"
                      "gpu_shadow_flush_ms,gpu_effects_ms,cpu_shadow_flush_ms,cpu_effects_ms,cpu_cast_now_ms,cpu_wheel_watch_ms,"
                      "sh_boxed_out/in,cpu_draw_hooks_ms,draws_hooked,sh_flush_kindices_c0/c1/c2/c3,draw_parts_ms_snapshots/checks/bones/wheels/shadow/dirt/wet,"
-                     "see_redrawn,see_calls,see_flushes,cpu_see_redraw_ms,cpu_see_ready_ms,see_far_left_out,whip,game_step_ms,bike_rest,camera_rest,lean_along,lean_pitch_deg,lean_shift,keep_tilt_deg,keep_turn_deg,keep_below_deg,keep_edge_deg,keep_pull_m,flip\n");
+                     "see_redrawn,see_calls,see_flushes,cpu_see_redraw_ms,cpu_see_ready_ms,see_far_left_out,whip,game_step_ms,bike_rest,camera_rest,lean_along,lean_pitch_deg,lean_shift,keep_tilt_deg,keep_turn_deg,keep_below_deg,keep_edge_deg,keep_pull_m,flip,hill_tilt_deg,hill_target_deg,hill_slope_deg\n");
     // Times are relative to the key press: the history before it is negative.
     const double now = camera::ContentTime();
     g_traceFrames = 0;
@@ -4664,7 +4950,7 @@ void TraceFrame(bool captured)
             "%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,"
             "%.3f,%.1f,%.2f,%.2f,%.2f,%.2f,%.2f,%.1f,"
             "%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,"
-            "%.1f,%d,%d,%d,%d,%s,%s,%.3f,%.2f,%.2f,%.2f,%.4f,%.2f,%.4f,%.2f,%.2f,%.2f,%.2f,%.3f,%.3f\n",
+            "%.1f,%d,%d,%d,%d,%s,%s,%.3f,%.2f,%.2f,%.2f,%.4f,%.2f,%.4f,%.2f,%.2f,%.2f,%.2f,%.3f,%.3f,%.2f,%.2f,%.2f\n",
             t.rawIntervalMs, t.dtMs, g_camera.previews, g_camera.otherRotations,
             t.cut ? 1 : 0, t.reset ? 1 : 0, t.bikeTracked ? 1 : 0, t.bikeFresh ? 1 : 0, t.customWeight,
             t.rawYaw, t.rawPitch, t.rawRoll, t.bikeYaw, t.bikePitch, t.bikeRoll, t.outYaw, t.outPitch, t.outRoll,
@@ -4674,7 +4960,7 @@ void TraceFrame(bool captured)
             g_ground.awayDeg, g_ground.passes, g_ground.game, g_ground.filled, g_ground.open,
             g_ground.note[0] ? g_ground.note : "-", postfx::WheelTraceText(), t.whip, camera::LastStep() * 1000.0,
             t.bikeRestDeg, t.cameraRestDeg, t.leanAlong, t.leanPitchDeg, t.leanShift, t.keepTiltDeg, t.keepTurnDeg,
-            t.keepBelowDeg, t.keepEdgeDeg, t.keepPullM, t.flip);
+            t.keepBelowDeg, t.keepEdgeDeg, t.keepPullM, t.flip, g_hillTilt.applied, g_hillTilt.target, g_hillTilt.slope);
     }
 
     if (!g_trace)

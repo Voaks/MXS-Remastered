@@ -2244,7 +2244,7 @@ RowDef PadRow(int tab, const char* section, const char* label, int Config::* con
     return def;
 }
 
-const char* const kTabs[] = { "GAMEPLAY", "FIRST PERSON", "GRAPHICS", "WEATHER", "REPLAY", "KEYBINDS", "SOUNDS", "OTHER", "SETUPS", "EXPERIMENTAL" };
+const char* const kTabs[] = { "GAMEPLAY", "CAMERA", "GRAPHICS", "WEATHER", "REPLAY", "KEYBINDS", "SOUNDS", "OTHER", "SETUPS", "EXPERIMENTAL" };
 constexpr int kTabGameplay = 0, kTabFirstPerson = 1, kTabGraphics = 2, kTabWeather = 3, kTabReplay = 4, kTabKeybinds = 5,
               kTabSounds = 6, kTabOther = 7, kTabSetups = 8,  // (SETUPS: no rows of its own - the game's setups, setups.h)
               kTabExperimental = 9;
@@ -2257,12 +2257,18 @@ int TabOfCode(int code) { return code == 0 ? kTabFirstPerson : code == 1 ? kTabG
 
 // Each tab's rows, column by column (.Col starts the next one).
 const RowDef kRows[] = {
-    // ======== FIRST PERSON ========
-    Toggle(kTabFirstPerson, "CAMERA",          "First person mod",     &Config::enabled)
+    // ======== CAMERA (third person, then the first person mod) ========
+    Slider(kTabFirstPerson, "THIRD PERSON",    "Hill tilt",            &Config::hillTilt,         0.0,   1.0,  0.01, 100.0, 0, "%", "Off")
+        .Help("Tilts the game's third-person camera up when you ride up a steep hill, so you see up the slope "
+              "instead of into it. It eases in once you've been climbing a moment (not on a jump's face) and "
+              "levels out again over the top. More tilts further (at 100% about as much as the hill climbs, "
+              "up to 25\xB0), never so far that your rider drops off the bottom of the screen. Works with the "
+              "first person mod on or off. Off: the game's camera as it is.")
+        .Col(0),
+    Toggle(kTabFirstPerson, "FIRST PERSON",    "First person mod",     &Config::enabled)
         .Help("The first-person camera mod (its key is on the KEYBINDS tab). Off gives you the game's own "
               "cameras and replays untouched, and only the shaders stay on (and Controller look, if it's "
-              "on: it still turns the game's camera).")
-        .Col(0),
+              "on: it still turns the game's camera)."),
     Choice(kTabFirstPerson, nullptr,           "Camera",               &Config::customCamera, "GAME", "CUSTOM")
         .Help("GAME adjusts the game's own first-person camera (and its 1st Person Angle). CUSTOM builds "
               "the view from your bike instead. The first time, ride a few metres so it can find your bike; "
@@ -2727,7 +2733,7 @@ const RowDef kRows[] = {
     KeyRow(kTabKeybinds, "GENERAL",        "Open / close this menu",    &Config::menuKey)
         .Help("Opens and closes this menu. Click the key, then press the new one. Esc cancels."),
     KeyRow(kTabKeybinds, nullptr,          "First person mod on / off", &Config::toggleKey)
-        .Help("Turns the first-person camera mod on and off in game (the FIRST PERSON tab's First "
+        .Help("Turns the first-person camera mod on and off in game (the CAMERA tab's First "
               "person mod switch). Click the key, then press the new one. Esc cancels."),
     KeyRow(kTabKeybinds, nullptr,          "Shaders on / off",          &Config::shaderToggleKey)
         .Help("Turns all the shaders on and off in game, for before / after comparisons (the GRAPHICS "
@@ -3885,7 +3891,8 @@ bool RowInactive(const RowDef& def, const Config& cfg)
     // (The custom camera's look offsets, on the GAMEPLAY tab now, are the first person mod's too.)
     const bool lookOffset = def.number == &Config::lookSideForward || def.number == &Config::lookSideHeight ||
                             def.number == &Config::lookBackForward || def.number == &Config::lookBackHeight;
-    if ((def.tab == kTabFirstPerson || lookOffset) && !cfg.enabled && def.flag != &Config::enabled && !lookRow)
+    if ((def.tab == kTabFirstPerson || lookOffset) && !cfg.enabled && def.flag != &Config::enabled && !lookRow &&
+        def.number != &Config::hillTilt)  // (the third person hill tilt works with the mod off)
         return true;  // the first person mod is off
     if (def.tab == kTabReplay && (def.number || def.option)) {  // a replay camera's settings, while it's off
         const bool chase = def.number == &Config::replayDistance || def.number == &Config::replayHeight ||
@@ -6364,11 +6371,11 @@ void BuildDefaultsQuestion(int screenWidth, int screenHeight, const Input& in, d
 // COPY PRESET asks which code: the first person camera's or the graphics' (this preset's); Esc never minds.
 void BuildCopyQuestion(int screenWidth, int screenHeight, const Input& in, double now)
 {
-    static const char* const kLabels[3] = { "CANCEL", "FIRST PERSON", "GRAPHICS" };
+    static const char* const kLabels[3] = { "CANCEL", "CAMERA", "GRAPHICS" };
     char question[96];
     snprintf(question, sizeof question, "Copy which code of preset %s?", PresetLabel(ActivePreset()).c_str());
     const int chosen = BuildQuestion(screenWidth, screenHeight, in, "COPY PRESET", question,
-                                     "FIRST PERSON: your first person camera settings. GRAPHICS: your graphics.",
+                                     "CAMERA: your camera settings. GRAPHICS: your graphics.",
                                      "Paste it anywhere to share; PASTE PRESET loads it.", kLabels, 3, true);
     if (chosen < 0)
         return;
@@ -6411,7 +6418,7 @@ void BuildReplayWarning(int screenWidth, int screenHeight, const Input& in, doub
     const int chosen = BuildQuestion(screenWidth, screenHeight, in, mod ? "FIRST PERSON MOD" : "GOPRO CAMERAS",
                                      mod ? "Turn off the GoPro cameras first." : "Turn off the first person mod first.",
                                      "The GoPro cameras can't be on together with the first person mod.",
-                                     mod ? "They're at the top of the REPLAY tab." : "It's at the top of the FIRST PERSON tab.",
+                                     mod ? "They're at the top of the REPLAY tab." : "It's on the CAMERA tab, under FIRST PERSON.",
                                      kLabels, 1, false);
     if (chosen >= 0)
         g_panel.askReplayWarn = false;
@@ -6436,7 +6443,7 @@ void BuildClosedWarning(int width, int height, double now)
     const bool mod = g_closedWarning.modOn;
     const char* title = mod ? "TURN OFF THE GOPRO CAMERAS FIRST" : "TURN OFF THE FIRST PERSON MOD FIRST";
     const char* line1 = "The GoPro cameras can't be on together with the first person mod.";
-    const char* line2 = mod ? "They're at the top of the menu's REPLAY tab." : "It's at the top of the menu's FIRST PERSON tab.";
+    const char* line2 = mod ? "They're at the top of the menu's REPLAY tab." : "It's on the menu's CAMERA tab, under FIRST PERSON.";
     const float titleW = TextWidth(kFontLabel, title, S(2)), w1 = TextWidth(kFontSmall, line1, S(1)),
                 w2 = TextWidth(kFontSmall, line2, S(1));
     const float padX = S(36), padY = S(24), gap = S(12);

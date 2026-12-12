@@ -170,6 +170,10 @@ bool GetOwnBikeFrame(OwnBikeFrame& out);
 // rider and bike in that frame's raw camera eye space (the chase camera follows you, so it holds
 // for this frame's camera too).
 bool OwnRiderForLook(double inEye[3]);
+// Third person (as OwnRiderForLook): your rider's velocity in the world (game units a second, smoothed).
+bool OwnRiderVelocity(double world[3]);
+// ... and where it is in the world (game units: the middle of its bones).
+bool OwnRiderWorld(double world[3]);
 // Whether the game's camera is a third person one (metres from your rider, not in its head: FindOwnRider,
 // with some hysteresis), as last seen - within the last half second (false: first person, or not known).
 bool ThirdPersonCamera();

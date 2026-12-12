@@ -10667,6 +10667,26 @@ bool OwnRiderForLook(double inEye[3])
     return true;
 }
 
+bool OwnRiderVelocity(double world[3])
+{
+    if (!g_thirdPerson || !g_rider.seen || Seconds() - g_riderTime > 0.25)
+        return false;
+    world[0] = g_rider.velocity.x;
+    world[1] = g_rider.velocity.y;
+    world[2] = g_rider.velocity.z;
+    return true;
+}
+
+bool OwnRiderWorld(double world[3])
+{
+    if (!g_thirdPerson || !g_rider.seen || Seconds() - g_riderTime > 0.25)
+        return false;
+    world[0] = g_rider.position.x;
+    world[1] = g_rider.position.y;
+    world[2] = g_rider.position.z;
+    return true;
+}
+
 bool GetOwnBikeFrame(OwnBikeFrame& out)
 {
     out = OwnBikeFrame{};
@@ -11040,7 +11060,8 @@ void FrameEnd(bool apply)
     g_seeRedrawn = g_seeCalls = g_seeFlushes = 0;
     g_seeRedrawMs = 0;
     // The dab indicator's rider, when the effects didn't look for it this frame (shaders off).
-    if ((cfg.dabIndicator || cfg.brakeSqueal > 0.0 || cfg.windSound > 0.0 || cfg.controllerLook || cfg.enabled) && g_frame.haveView &&
+    if ((cfg.dabIndicator || cfg.brakeSqueal > 0.0 || cfg.windSound > 0.0 || cfg.controllerLook || cfg.enabled || cfg.hillTilt > 0.0) &&
+        g_frame.haveView &&
         !g_riderThisFrame &&
         LoadGL()) {
         const double now = Seconds();
