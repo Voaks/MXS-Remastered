@@ -8303,7 +8303,7 @@ void StandingsFrame(HWND window, double now)
         };
         // (FINAL LAP over the title, in its gold.)
         FinalLapSwap(static_cast<float>(now - g_finalLapAt), px, py, std::round(pw * 0.6f), U(28), u, gold, Rgba(160, 112, 40, 1.0f),
-                     [&] { Shadowed(kFontSection, px + U(6), py + U(2), relative ? "Relative" : "Standings", white, U(22), 0.2f); },
+                     [&] { Shadowed(kFontSection, px + U(6), py + U(2), "Standings", white, U(22), 0.2f); },
                      [&] { FinalLapWords(px + U(8), false, py + U(14), U(17), static_cast<float>(now - g_finalLapAt), skin); });
         {
             char status[32];
