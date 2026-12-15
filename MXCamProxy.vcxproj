@@ -107,6 +107,7 @@
     <ClCompile Include="src\gamertags.cpp" />
     <ClCompile Include="src\tilled.cpp" />
     <ClCompile Include="src\tricks.cpp" />
+    <ClCompile Include="src\fingers.cpp" />
     <ClCompile Include="src\stadiumlights.cpp" />
     <ClCompile Include="src\standings.cpp" />
     <ClCompile Include="src\replayfeed.cpp" />

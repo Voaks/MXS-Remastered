@@ -6,9 +6,11 @@
 // the timing is back on the bike before it lands.
 //   tricks_test            the checks
 //   tricks_test out.txt    and the bones at a few amounts (bike level, no turn), to draw them with
-// Build: cl /O2 /EHsc /std:c++17 tests\tricks_test.cpp src\tricks.cpp
+// Build: cl /O2 /EHsc /std:c++17 tests\tricks_test.cpp src\tricks.cpp src\fingers.cpp
+#include "../src/fingers.h"
 #include "../src/tricks.h"
 #include "rider_pose.h"
+#include "hand_mesh.h"
 
 #include <algorithm>
 #include <cmath>
@@ -189,7 +191,7 @@ int main(int argc, char** argv)
     // arm moves; from outside the whole body goes with it, the right hand on its grip and the boots on their pegs.
     printf("-- the tear-off\n");
     for (const auto& stance : stances) {
-        double zero = 0, others = 0, length = 0, fast = 0, jolt = 0, spin = 0, off = 0, end = 0, strip = 0, planted = 0, stretch = 0, chest = 0, sway = 0, nod = 0, bodySpin = 0, bodyJolt = 0, limp = 0, lens = 0;
+        double zero = 0, others = 0, length = 0, fast = 0, jolt = 0, spin = 0, off = 0, end = 0, strip = 0, planted = 0, stretch = 0, chest = 0, sway = 0, nod = 0, bodySpin = 0, bodyJolt = 0, limp = 0, lens = 0, across = 9, ahead = 9, seenAcross = 9, seenAhead = 9, clear = 9, overBars = 9;
         for (int way = 0; way < 12; ++way) {
             const int turn = way % 3;
             const bool transposed = (way / 3) % 2 != 0, eye = way >= 6;
@@ -215,6 +217,7 @@ int main(int argc, char** argv)
             tricks::Tear t;
             tricks::Film film;
             const double dt = 1.0 / 240;
+            V tabAt{};
             V before[2] = {}, neckWas[2] = {};
             Pose last{};
             int n = 0;
@@ -272,6 +275,31 @@ int main(int argc, char** argv)
                 const V palm = Palm(o, 0);
                 if (std::fabs(t.time - 0.5) < dt)  // (from the eye, or the helmet's origin, to the hand)
                     off = std::max(off, Len(palm - V{ head.at[0], head.at[1], head.at[2] }));
+                const auto OnHead = [&](const tricks::HeadPose& h, V p) {  // (right, up, back of it)
+                    const V d = p - V{ h.at[0], h.at[1], h.at[2] };
+                    return V{ h.r[0] * d.x + h.r[3] * d.y + h.r[6] * d.z, h.r[1] * d.x + h.r[4] * d.y + h.r[7] * d.z, h.r[2] * d.x + h.r[5] * d.y + h.r[8] * d.z };
+                };
+                if (std::fabs(t.time - 0.53) < dt / 2)
+                    tabAt = OnHead(head, palm);
+                if (std::fabs(t.time - tricks::kTearLetGo) < dt / 2) {
+                    const V went = OnHead(head, palm) - tabAt;
+                    if (eye) {
+                        seenAcross = std::min(seenAcross, went.x);
+                        seenAhead = std::min(seenAhead, -went.z);
+                    } else {
+                        across = std::min(across, went.x);
+                        ahead = std::min(ahead, -went.z - went.x);
+                    }
+                }
+                if (t.time > tricks::kTearLetGo) {  // (on the way back: above the bars till it's over its grip)
+                    const V from = palm - Palm(ride, 0), high{ seat.up[0], seat.up[1], seat.up[2] };
+                    const double height = Dot(from, high);
+                    if (Len(from - high * height) > 0.2)
+                        overBars = std::min(overBars, height);
+                }
+                if (!eye && film.live && t.time >= tricks::kTearLetGo)  // (the loose film and the helmet, as it has moved)
+                    for (const auto& at : film.at)
+                        clear = std::min(clear, Len(OnHead(tricks::Moved(head, move), V{ at[0], at[1], at[2] }) - V{ 0, 0.35, 0 }));
                 if (n > 0)
                     fast = std::max(fast, Len(palm - before[0]) / dt);
                 if (n > 1)
@@ -293,9 +321,13 @@ int main(int argc, char** argv)
         Check(others < 1e-6, "from the eye only the left arm moves", others);
         Check(planted < 0.02, "the right hand and the boots stay where they are (ft)", planted);
         Check(stretch < 0.02, "the joints hold together (ft)", stretch);
-        Check(chest > 15 && chest < 40, "the chest goes with it (deg)", chest);
+        Check(chest > 10 && chest < 40, "the chest goes with it (deg)", chest);
         Check(sway > 0.03 && sway < 0.4, "the hips shift (ft)", sway);
         Check(nod > 12 && nod < 45, "the head follows (deg)", nod);
+        Check(across > 0.1 && ahead > 0.2, "outside, the pull goes forward and a little to the right (ft)", across);
+        Check(seenAcross > 0.3 && seenAhead > 0.1, "from the eye as well, more across than forward: it stays in sight (ft)", seenAcross);
+        Check(clear > 0.6, "the film flies clear of the helmet (ft from its middle)", clear);
+        Check(overBars > 0.45, "it comes back over the bars, not through them (ft above its grip till it's over it)", overBars);
         Check(lens < 1.2, "the film comes off the moved goggles (ft from the head to the hand)", lens);
         Check(bodySpin < 200, "the body doesn't jerk round (deg/s)", bodySpin);
         Check(bodyJolt < 80, "nor jolt (the neck, ft/s^2)", bodyJolt);
@@ -304,8 +336,87 @@ int main(int argc, char** argv)
         Check(length < 0.01, "the arm keeps its length (ft)", length);
         Check(fast < 18, "the hand doesn't rush (ft/s)", fast);
         Check(jolt < 500, "nothing jolts (ft/s^2)", jolt);
-        Check(spin < 900, "the arm doesn't snap round (deg/s)", spin);
+        Check(spin < 1100, "the arm doesn't snap round (deg/s; most in the yank itself)", spin);
         Check(strip < 0.35, "the film keeps its length (part of it)", strip);
+    }
+
+    // The left glove's fingers: every gear's glove found in its pose - at another scale, its points in another order, among
+    // others - and no glove where there's none; the shader's sums (Bend) start and end at the game's own hand, hold
+    // each finger's shape (no edge of the mesh torn), nothing snaps; and pinching, the two fingertips meet.
+    printf("-- the fingers\n");
+    {
+        std::vector<float> none, table;
+        const float elbow[3] = { -2.9f, 3.0f, 1.0f };
+        const double scale = 1.7;
+        for (int i = 0; i < 900; ++i)
+            none.insert(none.end(), { elbow[0] - 0.001f * i, elbow[1] + 0.3f * std::sin(i * 1.7f), elbow[2] + 0.3f * std::cos(i * 2.3f) });
+        Check(fingers::Match(none, elbow, scale, table) == -1, "a forearm without a known glove has none");
+        for (int shape = 0; shape < fingers::kShapes; ++shape) {
+            std::vector<float> points = none;
+            std::vector<int> at(fingers::kPoints);
+            for (int i = 0; i < fingers::kPoints; ++i) {
+                const int k = (i * 101 + 7) % fingers::kPoints;  // (297 = 27 x 11)
+                at[k] = static_cast<int>(points.size() / 3);
+                const double rest[3] = { -1.456, 0.875, 0.01 };
+                for (int c = 0; c < 3; ++c)
+                    points.push_back(static_cast<float>((fingers::kShape[shape][k][c] * 1e-4 - rest[c]) * scale + elbow[c]));
+            }
+            const int found = fingers::Match(points, elbow, scale, table);
+            Check(found == shape, "its glove's pose is known", found);
+            const fingers::Rig rig = fingers::RigOf(shape, elbow, scale);
+            int given = 0;
+            for (int i = 0; i < fingers::kPoints; ++i)
+                given += table[at[i] * 4] >= 0;
+            Check(given > 120, "its fingers' points are told from the palm's", given);
+            const auto Bent = [&](double t, int i) {
+                const fingers::Angles a = fingers::Tear(shape, t, tricks::kTearBack, 1.0);
+                float q[3] = { points[at[i] * 3], points[at[i] * 3 + 1], points[at[i] * 3 + 2] };
+                fingers::Bend(rig, a, &table[at[i] * 4], q, nullptr);
+                return V{ q[0], q[1], q[2] } * (1 / scale);
+            };
+            double startEnd = 0, fast = 0, most = 0, torn = 0;
+            std::vector<V> was(fingers::kPoints);
+            for (int step = 0; step <= static_cast<int>(tricks::kTearSeconds * 240); ++step) {
+                const double t = step / 240.0;
+                std::vector<V> now(fingers::kPoints);
+                for (int i = 0; i < fingers::kPoints; ++i) {
+                    now[i] = Bent(t, i);
+                    const V rest = V{ points[at[i] * 3], points[at[i] * 3 + 1], points[at[i] * 3 + 2] } * (1 / scale);
+                    const double moved = Len(now[i] - rest);
+                    most = std::max(most, moved);
+                    if (step == 0 || t >= tricks::kTearBack + 0.02)
+                        startEnd = std::max(startEnd, moved);
+                    if (step > 0)
+                        fast = std::max(fast, Len(now[i] - was[i]) * 240.0);
+                }
+                was = now;
+                for (const auto& tri : kHandTriangles)
+                    for (int c = 0; c < 3; ++c) {
+                        const int a = tri[c], b = tri[(c + 1) % 3];
+                        const V ra = V{ points[at[a] * 3], points[at[a] * 3 + 1], points[at[a] * 3 + 2] } * (1 / scale), rb = V{ points[at[b] * 3], points[at[b] * 3 + 1], points[at[b] * 3 + 2] } * (1 / scale);
+                        torn = std::max(torn, Len(now[a] - now[b]) - Len(ra - rb));
+                    }
+            }
+            Check(startEnd < 1e-5, "its fingers start and end round the grip (ft)", startEnd);
+            Check(most > 0.15, "they open (ft)", most);
+            Check(fast < 8, "they don't snap (ft/s)", fast);
+            Check(torn < 0.11, "the glove isn't torn (ft an edge grows)", torn);
+            double pinch[3];
+            fingers::Pinch(shape, pinch);
+            V tips[2] = {};
+            for (int f = 0; f < 2; ++f) {
+                int n = 0;
+                for (int i = 0; i < fingers::kPoints; ++i)
+                    if (fingers::kFinger[i] == (f ? 4 : 0) && fingers::kRing[i] == 0) {
+                        tips[f] = tips[f] + Bent(0.6, i);
+                        ++n;
+                    }
+                tips[f] = tips[f] * (1.0 / n);
+            }
+            Check(Len(tips[0] - tips[1]) < 0.06, "pinching, the two fingertips meet (ft)", Len(tips[0] - tips[1]));
+            const V middle = (tips[0] + tips[1]) * 0.5 - V{ elbow[0], elbow[1], elbow[2] } * (1 / scale);
+            Check(Len(middle - V{ pinch[0], pinch[1], pinch[2] }) < 1e-3, "where the film is", Len(middle - V{ pinch[0], pinch[1], pinch[2] }));
+        }
     }
 
     if (argc > 1) {

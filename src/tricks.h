@@ -82,11 +82,12 @@ struct Tear {
     double time = -1;      // seconds in (negative: none)
     double share = 1;      // how much of it is shown: 1, gone in a moment if the rider comes off the bike
     bool   spent = false;  // the button's press used up: let go before another
+    double pinch[3] = { -1.36, -0.06, -0.03 };  // where the thumb and index finger meet, off the elbow at rest (feet: fingers::Pinch)
 };
 constexpr double kTearGrab    = 0.46;   // the hand's at the tab
 constexpr double kTearPull    = 0.55;   // and pulls
 constexpr double kTearLetGo   = 0.70;   // the film's let go
-constexpr double kTearBack    = 1.36;   // the hand's on the bar again
+constexpr double kTearBack    = 1.48;   // the hand's on the bar again (over it, and down on it)
 constexpr double kTearSeconds = 1.72;   // and the body has settled
 // Stepped once a frame. held: its button. can: your rider's on its bike, and not in another trick. True: one's on.
 bool StepTear(Tear& t, double dt, bool held, bool can);

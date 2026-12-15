@@ -4007,7 +4007,7 @@ void main()
 // is on the lens, not out in the scene. Spots of three sizes, each in a cell of its own with a number that says
 // when it lands: they come one by one as u_level goes up, and stay. Ragged, a little out of focus (right in front
 // of the eye), the biggest with smaller ones round them; a thin dusty haze between. Smaller and fewer in the
-// middle of the picture, where you look. A tear-off: all of it slides off to the left with the film.
+// middle of the picture, where you look. A tear-off: all of it slides off to the right with the film, as the hand pulls it.
 constexpr const char* kLensDirt = R"GLSL(
 uniform sampler2D u_src;
 uniform float u_level;    // 0..1: how far it has built up
@@ -4072,10 +4072,10 @@ void main()
 {
     vec3 scene = textureLod(u_src, v_uv, 0.0).rgb;
     vec2 q = vec2(v_uv.x * u_aspect, v_uv.y);
-    q.x += u_slide * u_aspect * 1.15;  // (all of it off to the left)
+    q.x -= u_slide * u_aspect * 1.15;  // (all of it off to the right)
     q.y += u_slide * 0.06;
     float a = 0.0;
-    float end = 1.0 - smoothstep(u_aspect - 0.02, u_aspect, q.x);  // (the film's own right end, sliding by)
+    float end = smoothstep(0.0, 0.02, q.x);  // (the film's own left end, sliding by)
     if (u_slide <= 0.0)
         end = 1.0;
     if (end > 0.0) {

@@ -86,6 +86,8 @@
 //     postfx_test.exe bin\x64\Release\opengl32.dll off|neutral|dirt|night|defaults
 
 #include "rider_pose.h"
+#include "hand_mesh.h"
+#include "../src/hand_shape.h"
 
 #include <windows.h>
 #include <GL/gl.h>
@@ -205,6 +207,42 @@ const char* const kBikeVertex =
     "\tinterp_viewer = (u_modelview * vec4(tv_p, 1.0)).xyz;\n"
     "\tgl_Position = u_projection * (u_modelview * vec4(tv_p, 1.0));\n"
     "}\n";
+// Its skinning as the game has it, for a piece with its own points, weights and bones (tearoff: your rider's glove).
+const char* const kSkinVertex =
+    "#version 300 es\n"
+    "in vec3 vattr_position;\n"
+    "in vec3 vattr_normal;\n"
+    "in vec2 vattr_texcoord;\n"
+    "in vec3 vattr_tangent;\n"
+    "in vec4 vattr_weights;\n"
+    "in vec4 vattr_bones;\n"
+    "uniform int u_nbones;\n"
+    "uniform vec3 u_bone_c[32];\n"
+    "uniform vec3 u_bone_t[32];\n"
+    "uniform mat3 u_bone_r[32];\n"
+    "uniform mat4 u_projection;\n"
+    "uniform mat4 u_modelview;\n"
+    "out vec3 interp_normal, interp_tangent, interp_viewer;\n"
+    "out vec2 interp_texcoord;\n"
+    "void main()\n"
+    "{\n"
+    "\tinterp_texcoord = vattr_texcoord;\n"
+    "\tmat3 mvrot = mat3(u_modelview);\n"
+    "\tvec3 sum_v = vec3(0.0), sum_n = vec3(0.0), sum_t = vec3(0.0);\n"
+    "\tfor (int i = 0; i < 4; i++) {\n"
+    "\t\tint b = int(vattr_bones[i]);\n"
+    "\t\tfloat w = vattr_weights[i];\n"
+    "\t\tsum_v += (u_bone_r[b] * (vattr_position - u_bone_c[b]) + u_bone_t[b]) * w;\n"
+    "\t\tsum_n += (u_bone_r[b] * vattr_normal) * w;\n"
+    "\t\tsum_t += (u_bone_r[b] * vattr_tangent) * w;\n"
+    "\t}\n"
+    "\tif (u_nbones == 0)\n"
+    "\t\tsum_v = vattr_position;\n"
+    "\tinterp_viewer = vec3(u_modelview * vec4(sum_v, 1.0));\n"
+    "\tinterp_normal = normalize(mvrot * sum_n);\n"
+    "\tinterp_tangent = normalize(mvrot * sum_t);\n"
+    "\tgl_Position = u_projection * (u_modelview * vec4(sum_v, 1.0));\n"
+    "}\n";
 const char* const kBikeFragment =
     "#version 300 es\n"
     "precision mediump float;\n"
@@ -259,6 +297,11 @@ GLuint Build(const char* vertex, const char* fragment, const char* attribute)
     gl.AttachShader(program, vs);
     gl.AttachShader(program, fs);
     gl.BindAttribLocation(program, 0, attribute);
+    if (strstr(vertex, "in vec4 vattr_weights")) {
+        const char* const others[5] = { "vattr_normal", "vattr_texcoord", "vattr_tangent", "vattr_weights", "vattr_bones" };
+        for (GLuint i = 0; i < 5; ++i)
+            gl.BindAttribLocation(program, i + 1, others[i]);
+    }
     gl.LinkProgram(program);
     GLint linked = 0;
     gl.GetProgramiv(program, 0x8B82, &linked);
@@ -1382,7 +1425,8 @@ int main(int argc, char** argv)
     float lastX0 = 0.0f;  // (bikedirt: where your bike stood at the end)
     bool sawIntruder = false;  // (bikedirt: another bike's part against yours was drawn)
     // superman: how far your rider's hips are from where the game has them, frame by frame.
-    struct TrickSample { float t, height, hips, hands, helmetBack, right; };
+    struct TrickSample { float t, height, hips, hands, helmetBack, right, fingers, fingersLeft; };
+    GLuint skinned = 0, gloveArray = 0;  // (tearoff: your rider's left glove, MXCAM_TEST_GLOVE its pose)
     const bool tearOff = mode == "tearoff", trickScene = mode == "superman" || tearOff, inHead = tearOff && getenv("MXCAM_TEST_TEAR_FIRST");
     std::vector<std::pair<float, int>> skySpots;  // (tearoff: when, and how much of the sky is dirtied)
     std::vector<TrickSample> trickSamples;
@@ -1403,7 +1447,39 @@ int main(int argc, char** argv)
             for (int i = 0; i < 8; ++i)
                 for (int c = 0; c < 3; ++c)
                     v[i * 3 + c] = box[b][cube[i * 3 + c] > 0.25f ? 3 + c : c];
+            if (b == 0 && tearOff)  // (the hand's the glove's)
+                for (int i = 0; i < 8; ++i)
+                    v[i * 3] = (std::max)(v[i * 3], -2.36f);
             mesh(limbArrays[b], v, sizeof v, 3, cubeIndices, sizeof cubeIndices);
+        }
+        if (tearOff) {
+            skinned = Build(kSkinVertex, bikeFragment.c_str(), "vattr_position");
+            Check(skinned != 0, "tearoff: the riders' shader, with the fingers the mod puts in it, compiles and links");
+            namespace hand = mxcam::fingers;
+            const int shape = getenv("MXCAM_TEST_GLOVE") ? atoi(getenv("MXCAM_TEST_GLOVE")) : 0;
+            std::vector<float> points(hand::kPoints * 19, 0.0f);
+            for (int i = 0; i < hand::kPoints; ++i) {
+                for (int c = 0; c < 3; ++c)
+                    points[i * 19 + c] = hand::kShape[shape][i][c] * 1e-4f;
+                points[i * 19 + 8] = points[i * 19 + 11] = 1.0f;  // (all of it the forearm's, bone 0)
+            }
+            for (const auto& t : kHandTriangles) {
+                const float* a = &points[t[0] * 19], *b = &points[t[1] * 19], *c = &points[t[2] * 19];
+                const riderpose::V n = riderpose::Cross(riderpose::V{ b[0] - a[0], b[1] - a[1], b[2] - a[2] }, riderpose::V{ c[0] - a[0], c[1] - a[1], c[2] - a[2] });
+                for (const unsigned short i : t) {
+                    points[i * 19 + 3] += float(n.x);
+                    points[i * 19 + 4] += float(n.y);
+                    points[i * 19 + 5] += float(n.z);
+                }
+            }
+            GLuint buffers[2];
+            gl.GenVertexArrays(1, &gloveArray);
+            mesh(gloveArray, points.data(), points.size() * 4, 3, &kHandTriangles[0][0], sizeof kHandTriangles, buffers);
+            const int sizes[6] = { 3, 3, 2, 3, 4, 4 };
+            for (int i = 0, at = 0; i < 6; at += sizes[i++] * 4) {
+                gl.VertexAttribPointer(static_cast<GLuint>(i), sizes[i], GL_FLOAT, GL_FALSE, 76, reinterpret_cast<const void*>(static_cast<size_t>(at)));
+                gl.EnableVertexAttribArray(static_cast<GLuint>(i));
+            }
         }
         gl.BindVertexArray(0);
     }
@@ -1643,7 +1719,7 @@ int main(int argc, char** argv)
             gl.UniformMatrix4fv(bMv, 1, GL_FALSE, mv);
             gl.BindVertexArray(limbArrays[10]);
             p_glDrawElements(GL_TRIANGLES, 36, GL_UNSIGNED_SHORT, nullptr);
-            TrickSample s{ trickTime, high, 0, 0, 0, 0 };
+            TrickSample s{ trickTime, high, 0, 0, 0, 0, 0, 0 };
             for (int b = 0; b < 9; ++b) {  // (a piece a bone, with all the bones in an order of its own, that one first)
                 float c[27], p[27], r[81];
                 for (int i = 0; i < 9; ++i) {
@@ -1686,6 +1762,37 @@ int main(int argc, char** argv)
                 if (b == 1)
                     s.right = static_cast<float>(Apart(C(b) + V{ 1.18, 0, 0 }));
                 gl.Uniform1i(bCount, 0);
+            }
+            if (skinned) {  // (your rider's left glove, lit from the side)
+                static const GLint mvAt = gl.GetUniformLocation(skinned, "u_modelview"), projAt = gl.GetUniformLocation(skinned, "u_projection"),
+                                   countAt = gl.GetUniformLocation(skinned, "u_nbones"), centresAt = gl.GetUniformLocation(skinned, "u_bone_c"),
+                                   bonesAt = gl.GetUniformLocation(skinned, "u_bone_t"), turnsAt = gl.GetUniformLocation(skinned, "u_bone_r"),
+                                   lightAt = gl.GetUniformLocation(skinned, "u_light_position"), diffuseAt = gl.GetUniformLocation(skinned, "u_diffuse"),
+                                   ambientAt = gl.GetUniformLocation(skinned, "u_ambient"), bentAt = gl.GetUniformLocation(skinned, "u_mx_fgr"),
+                                   onAt = gl.GetUniformLocation(skinned, "u_mx_fgn");
+                using PFN_Uniform4fv = void(APIENTRY*)(GLint, GLsizei, const GLfloat*);
+                static const auto uniform4 = reinterpret_cast<PFN_Uniform4fv>(p_wglGetProcAddress("glUniform4fv"));
+                const float ambient[4] = { 0.35f, 0.35f, 0.35f, 1 }, diffuse[3] = { 0.8f, 0.8f, 0.8f }, light[3] = { -0.5f, 0.7f, 0.5f };
+                gl.UseProgram(skinned);
+                gl.ActiveTexture(0x84C0);
+                p_glBindTexture(GL_TEXTURE_2D, steelTex);
+                gl.UniformMatrix4fv(projAt, 1, GL_FALSE, projection);
+                gl.UniformMatrix4fv(mvAt, 1, GL_FALSE, view);
+                gl.Uniform3fv(lightAt, 1, light);
+                gl.Uniform3fv(diffuseAt, 1, diffuse);
+                uniform4(ambientAt, 1, ambient);
+                gl.Uniform1i(countAt, 9);
+                gl.Uniform3fv(centresAt, 9, kCentre);
+                gl.Uniform3fv(bonesAt, 9, ride.p);
+                gl.UniformMatrix3fv(turnsAt, 9, GL_FALSE, ride.r);
+                gl.BindVertexArray(gloveArray);
+                p_glDrawElements(GL_TRIANGLES, sizeof kHandTriangles / 2, GL_UNSIGNED_SHORT, nullptr);
+                float bent[3] = {};
+                if (bentAt >= 0)
+                    getUniform(skinned, bentAt, bent);  // (the index finger's, as last drawn)
+                if (onAt >= 0)
+                    getUniform(skinned, onAt, &s.fingersLeft);  // (and off again after it)
+                s.fingers = (std::max)({ std::fabs(bent[0]), std::fabs(bent[1]), std::fabs(bent[2]) });
             }
             // The helmet: no bones, its own modelview, looking ahead over the neck. (Not drawn in first person.)
             const V head = Carry(ride, 8, V{ 0, 1.94, -0.1 });
@@ -3845,7 +3952,7 @@ int main(int argc, char** argv)
                 after = (std::max)(after, s.hands);
             most = (std::max)(most, s.hands);
             if (!inHead)  // (in first person the torso's hidden: moved to the eye)
-                (s.t < 1.1f || s.t > 3.2f ? others : hips) = (std::max)(s.t < 1.1f || s.t > 3.2f ? others : hips, s.hips);
+                (s.t < 1.1f ? before : s.t > 3.2f ? after : hips) = (std::max)(s.t < 1.1f ? before : s.t > 3.2f ? after : hips, s.hips);
             others = (std::max)(others, s.right);
             helmet = (std::max)(helmet, s.helmetBack);
         }
@@ -3867,6 +3974,14 @@ int main(int argc, char** argv)
         Check(others < 5e-3f, "tearoff: the right hand stays on its grip");
         Check(inHead || (hips > 0.03f && hips < 0.5f), "tearoff: the body goes with it");
         Check(helmet < 1e-4f || inHead, "tearoff: the helmet's modelview is the game's again after it");
+        float bent = 0, left = 0;
+        for (const TrickSample& s : trickSamples) {
+            bent = (std::max)(bent, s.fingers);
+            left = (std::max)(left, s.fingersLeft);
+        }
+        printf("    tearoff: the index finger's joints turned up to %.1f degrees\n", bent * 57.2958f);
+        Check(bent > 0.2f, "tearoff: the glove's fingers move");
+        Check(left == 0.0f, "tearoff: and only for that draw");
         Check(dirty > 1500, "tearoff: the goggles are dirty before it");
         Check(clean < dirty / 10, "tearoff: and clean after it");
     } else if (mode == "hilltilt") {

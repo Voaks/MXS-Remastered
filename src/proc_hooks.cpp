@@ -76,6 +76,7 @@
 #include "texfilter.h"
 #include "tilled.h"
 #include "tricks.h"
+#include "fingers.h"
 #include "stadiumlights.h"
 
 namespace mxcam {
@@ -2612,6 +2613,8 @@ bool TrickRider(SkinnedProgram& skin);             // (tricks: below, after the 
 void TrickHelmet(const SkinnedProgram& skin, const DrawCall& draw);
 void TrickFrame(const Config& cfg);                // (once a frame, at its end)
 void TrickDrawDone();
+void SetFingers(const SkinnedProgram& skin, const DrawCall& draw);  // (the tear-off's: after TrickRider posed the piece)
+bool g_fingersOn = false;                          // the draw about to be made has them: off again after it (DrawDone)
 double TrickAmount();                              // (for the trace)
 double TrickAirLeft();
 double TrickHeight();
@@ -2678,8 +2681,10 @@ void PrepareSkinnedDraw(const DrawCall& draw)
                              skin->rawView, g_boundTextures[0]);
 
     const Config& cfg = GetConfig();
-    if (complete && (cfg.supermanTrick || cfg.tearOff) && TrickRider(*skin))
-        return;  // (your rider, in the middle of a trick: drawn with the trick's bones)
+    if (complete && (cfg.supermanTrick || cfg.tearOff) && TrickRider(*skin)) {
+        SetFingers(*skin, draw);
+        return;
+    }  // (your rider, in the middle of a trick: drawn with the trick's bones)
     bool hidden[kMaxBones] = {};
     double rest[3] = {}, size = 0;
     const bool own = complete && OwnTorso(*skin, bones, hidden, rest, &size);
@@ -3436,7 +3441,36 @@ constexpr char kMudVertexDecl[] =
     "uniform highp vec4 u_mx_flr;\n"      // the jersey on the gear's texture: its box (u, v low; u, v high) - the pants and the rest outside it
     "uniform highp vec4 u_mx_flk;\n"      // untucked jersey: the thighs' bones (left hip, knee, right hip, knee: their joints, posed, are u_bone_t)
     "uniform highp vec4 u_mx_flq;\n"
+    "uniform highp float u_mx_fgn;\n"     // the tear-off's fingers (kFingerVertexApply): the left forearm's bone + 1 (0: off)
+    "uniform highp vec3 u_mx_fgj[15];\n"  // at rest: each finger's three joints
+    "uniform highp vec3 u_mx_fga[5];\n"   // and what they turn round
+    "uniform highp vec3 u_mx_fgr[5];\n"   // how far each joint's turned (radians)
+    "uniform highp sampler2D u_mx_fgt;\n" // each point's finger (-1: none) and its share of the joints' turns
     "uniform highp sampler2D u_mx_flwt;\n";  // untucked jersey: each point's bones (texel 2i) and weights (2i + 1), as the pants under it (u_mx_flq.y 1: there)     // untucked jersey: the thighs' reach out from their bones (model units; 0: none known), the pants' weights given (1), -, -
+// THE FINGERS of your rider's left glove, in a tear-off (SetFingers; fingers.h Bend, the same sums): each point of one
+// turned about its finger's joints - the last joint first, each where it is at rest - and then carried by the forearm's
+// bone, as the game has all of the glove.
+constexpr char kFingerVertexApply[] =
+    "\tif (u_mx_fgn > 0.5) {\n"
+    "\t\tint mx_fb = int(u_mx_fgn - 0.5);\n"
+    "\t\thighp vec4 mx_ft = texelFetch(u_mx_fgt, ivec2(gl_VertexID % 256, gl_VertexID / 256), 0);\n"
+    "\t\tif (mx_ft.x > -0.5) {\n"
+    "\t\t\tint mx_fi = int(mx_ft.x + 0.5);\n"
+    "\t\t\thighp vec3 mx_fp = vattr_position, mx_fm = vattr_normal, mx_fq = vattr_tangent, mx_fx = u_mx_fga[mx_fi];\n"
+    "\t\t\tfor (int mx_fj = 2; mx_fj >= 0; mx_fj--) {\n"
+    "\t\t\t\thighp float mx_fa = u_mx_fgr[mx_fi][mx_fj] * mx_ft[mx_fj + 1];\n"
+    "\t\t\t\thighp float mx_fc = cos(mx_fa), mx_fs = sin(mx_fa);\n"
+    "\t\t\t\thighp vec3 mx_fo = u_mx_fgj[mx_fi * 3 + mx_fj];\n"
+    "\t\t\t\tmx_fp -= mx_fo;\n"
+    "\t\t\t\tmx_fp = mx_fo + mx_fp * mx_fc + cross(mx_fx, mx_fp) * mx_fs + mx_fx * (dot(mx_fx, mx_fp) * (1.0 - mx_fc));\n"
+    "\t\t\t\tmx_fm = mx_fm * mx_fc + cross(mx_fx, mx_fm) * mx_fs + mx_fx * (dot(mx_fx, mx_fm) * (1.0 - mx_fc));\n"
+    "\t\t\t\tmx_fq = mx_fq * mx_fc + cross(mx_fx, mx_fq) * mx_fs + mx_fx * (dot(mx_fx, mx_fq) * (1.0 - mx_fc));\n"
+    "\t\t\t}\n"
+    "\t\t\tsum_v += u_bone_r[mx_fb] * (mx_fp - vattr_position);\n"
+    "\t\t\tsum_n = u_bone_r[mx_fb] * mx_fm;\n"
+    "\t\t\tsum_t = u_bone_r[mx_fb] * mx_fq;\n"
+    "\t\t}\n"
+    "\t}\n";
 // UNTUCKED JERSEY (Config::jerseyUntuck; your rider's jersey piece only, SetJerseyFlow): the band above the
 // jersey's hem (its bottom edge at rest, tucked into the pants) let down and out over them - on the torso
 // bone's turn, so it hangs from the body as posed - unevenly (a little lower at the back, wavy round the
@@ -4105,6 +4139,18 @@ std::string MudShader(GLuint shader, const std::string& source)
             }
             if (flowOk)
                 changed.swap(flowed);
+            // (The fingers: tried on their own, or a driver that didn't like them would lose the jersey as well.)
+            std::string fingered = changed;
+            fingered.insert(fingered.find("\tinterp_viewer = vec3(u_modelview * vec4(sum_v, 1.0));"), kFingerVertexApply);
+            const bool fingersOk = fingered.find("vattr_tangent") != std::string::npos && fingered.find("sum_t") != std::string::npos &&
+                                   CompilesAs(0x8B31 /* GL_VERTEX_SHADER */, fingered);
+            static bool loggedFingers = false;
+            if (!loggedFingers) {
+                loggedFingers = true;
+                Log("tear-off: the riders' vertex shader %s", fingersOk ? "carries the fingers" : "didn't compile with the fingers: left out");
+            }
+            if (fingersOk)
+                changed.swap(fingered);
         }
     } else {
         changed.insert(changed.find("out vec4 f_fragcolor;") + strlen("out vec4 f_fragcolor;") + 1, kMudFragmentDecl);
@@ -8056,6 +8102,7 @@ struct TrickState {
     bool     transposed = false;
     tricks::HeadMove head;
     bool     moved = false;            // the pose isn't the game's own
+    tricks::Skeleton skeleton;         // which of its bones is which
 };
 TrickState g_trick;
 // Your rider's whole pose, its torso and head not hidden (g_trickDraw 3).
@@ -8081,6 +8128,7 @@ struct TearState {
     tricks::Film films[kFilms];
     int      inHand = -1;
     double   filmAt = 0;
+    int      glove = -1;               // your rider's left glove (fingers::Match; -1: not seen, or not one known)
     int      pulled = 0;               // tear-offs so far (which film, which spots next)
     // The dirt.
     bool     came = false;             // this tear-off has taken it
@@ -8522,6 +8570,7 @@ bool TrickRider(SkinnedProgram& skin)
     }
     k.seat = seat;
     k.bones = n;
+    k.skeleton = s;
     k.transposed = skin.transposed;
     std::copy(skin.centre, skin.centre + n * 3, k.centre);
     std::copy(skin.position, skin.position + n * 3, k.position);
@@ -8547,6 +8596,8 @@ bool TrickRider(SkinnedProgram& skin)
             tricks::GuessHead(bones, s, seat, head);
         }
         double hand[3] = {};
+        if (tear.glove >= 0)  // (where its fingertips meet: a tear-off's first moments go without)
+            fingers::Pinch(tear.glove, tear.tear.pinch);
         if (tricks::TearOff(bones, s, seat, head, !third, tear.tear, k.newPosition, k.newRotation, k.head, hand)) {
             k.moved = true;
             // The film: in the hand from the pull till it's let go.
@@ -8714,6 +8765,157 @@ void TrickDrawDone()
             upload(mv->second.location, 1, GL_FALSE, mv->second.uploaded);
     }
     g_trickDraw = 0;
+}
+
+// ---- The tear-off's fingers (kFingerVertexApply, fingers.h) ----------------------------------------
+// For the draws of your rider's pieces while a tear-off is on, each alone (off again in DrawDone: the shadow map's, drawn
+// later, have the hand shut). Which of a piece's points are whose: worked out once, from its vertex buffer, into a
+// texture the shader looks its point up in.
+struct FingerProgram {
+    bool  looked = false;
+    GLint on = -1, joints = -1, axes = -1, turns = -1, table = -1;
+    bool  unitSet = false;
+};
+std::unordered_map<GLuint, FingerProgram> g_fingerPrograms;
+struct FingerPiece {
+    unsigned     epoch = 0;   // its vertex array's (g_vaoEpoch): deleted and given out again, it's another piece
+    int          shape = -1;
+    GLuint       table = 0;
+    fingers::Rig rig;
+};
+std::unordered_map<unsigned long long, FingerPiece> g_fingerPieces;  // by vertex array and draw
+constexpr int kFingerUnit = 8;  // (the game's model shader has 0-2, the untucked jersey 7)
+
+// The draw's piece, its left glove's fingers found (null: none on it, or its points can't be read now).
+const FingerPiece* FingersOf(const DrawCall& draw, const float elbow[3], double scale)
+{
+    const unsigned long long key = static_cast<unsigned long long>(g_vao) << 32 ^ static_cast<unsigned>(draw.count) ^
+                                   static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(draw.indices)) << 8;
+    const unsigned epoch = g_vaoEpoch[g_vao];
+    FingerPiece& piece = g_fingerPieces[key];
+    if (piece.epoch == epoch + 1)
+        return piece.shape >= 0 ? &piece : nullptr;
+    const DrawBounds* b = CachedBounds(draw);
+    if (!b || !b->valid)
+        return nullptr;  // (not measurable now: asked again next time)
+    piece.epoch = epoch + 1;
+    piece.shape = -1;
+    if (b->lo[0] > elbow[0] - 1.0 * scale)  // (nothing of it out where the hand is)
+        return nullptr;
+    static const auto attribLocation = reinterpret_cast<PFN_GetAttribLocation>(GetRealGLFunction("glGetAttribLocation"));
+    const GLint location = attribLocation ? attribLocation(g_program, "vattr_position") : -1;
+    const auto at = location >= 0 ? g_vaoAttribs.find(static_cast<unsigned long long>(g_vao) << 4 | static_cast<unsigned>(location)) : g_vaoAttribs.end();
+    if (at == g_vaoAttribs.end() || at->second.type != GL_FLOAT || at->second.size < 3)
+        return nullptr;
+    // (All the buffer's points by their number, as the shader has them: not just this draw's.)
+    const AttribPointer& a = at->second;
+    const std::vector<unsigned char>* data = BufferContents(a.buffer);
+    const size_t stride = a.stride > 0 ? static_cast<size_t>(a.stride) : static_cast<size_t>(a.size) * 4;
+    if (!data || data->size() < a.offset + 12)
+        return nullptr;
+    const size_t count = std::min<size_t>((data->size() - a.offset - 12) / stride + 1, 256 * 4096);
+    std::vector<float> points(count * 3), table;
+    for (size_t i = 0; i < count; ++i)
+        memcpy(&points[i * 3], data->data() + a.offset + i * stride, 12);
+    const int shape = fingers::Match(points, elbow, scale, table);
+    static int told = 0;
+    if (told < 6) {
+        ++told;
+        Log("tear-off: your rider's piece of %d: %s (pose %d)", draw.count, shape >= 0 ? "its left glove's fingers found" : "no left glove known on it", shape);
+    }
+    if (shape < 0)
+        return nullptr;
+    using PFN_GenTextures = void(APIENTRY*)(GLsizei, GLuint*);
+    using PFN_TexImage2D = void(APIENTRY*)(GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, const void*);
+    using PFN_TexParameteri = void(APIENTRY*)(GLenum, GLenum, GLint);
+    static const auto gen = reinterpret_cast<PFN_GenTextures>(GetRealGLFunction("glGenTextures"));
+    static const auto image = reinterpret_cast<PFN_TexImage2D>(GetRealGLFunction("glTexImage2D"));
+    static const auto param = reinterpret_cast<PFN_TexParameteri>(GetRealGLFunction("glTexParameteri"));
+    if (!gen || !image || !param)
+        return nullptr;
+    const GLsizei rows = static_cast<GLsizei>((count + 255) / 256);
+    table.resize(static_cast<size_t>(rows) * 256 * 4, -1.0f);
+    if (!piece.table)
+        gen(1, &piece.table);
+    ActiveTextureReal(kFingerUnit);
+    BindTextureReal(piece.table);
+    param(GL_TEXTURE_2D, 0x2801 /* MIN_FILTER */, 0x2600 /* NEAREST */);
+    param(GL_TEXTURE_2D, 0x2800 /* MAG_FILTER */, 0x2600);
+    image(GL_TEXTURE_2D, 0, 0x8814 /* RGBA32F */, 256, rows, 0, 0x1908 /* RGBA */, 0x1406 /* FLOAT */, table.data());
+    BindTextureReal(g_boundTextures[kFingerUnit]);
+    ActiveTextureReal(g_activeUnit);
+    piece.shape = shape;
+    piece.rig = fingers::RigOf(shape, elbow, scale);
+    return &piece;
+}
+
+void SetFingers(const SkinnedProgram& skin, const DrawCall& draw)
+{
+    TearState& tear = g_tear;
+    const TrickState& k = g_trick;
+    if (!g_trickDraw || tear.tear.time < 0 || k.skeleton.elbow[0] < 0 || k.skeleton.shoulder[0] < 0 || !real_glUniform3fv || !real_glUniform1f ||
+        !real_glUniform1i || !real_glGetUniformLocation)
+        return;
+    FingerProgram& p = g_fingerPrograms[g_program];
+    if (!p.looked) {
+        p.looked = true;
+        p.on = real_glGetUniformLocation(g_program, "u_mx_fgn");
+        if (p.on >= 0) {
+            p.joints = real_glGetUniformLocation(g_program, "u_mx_fgj");
+            p.axes = real_glGetUniformLocation(g_program, "u_mx_fga");
+            p.turns = real_glGetUniformLocation(g_program, "u_mx_fgr");
+            p.table = real_glGetUniformLocation(g_program, "u_mx_fgt");
+        }
+    }
+    if (p.on < 0 || p.joints < 0 || p.axes < 0 || p.turns < 0 || p.table < 0)
+        return;
+    // The left forearm's bone in this piece.
+    const float* elbow = k.centre + k.skeleton.elbow[0] * 3;
+    const float* shoulder = k.centre + k.skeleton.shoulder[0] * 3;
+    double arm = 0, apart = 0;
+    for (int c = 0; c < 3; ++c)
+        arm += (elbow[c] - shoulder[c]) * (elbow[c] - shoulder[c]);
+    arm = std::sqrt(arm);
+    int bone = -1;
+    for (int b = 0; b < skin.bones && bone < 0; ++b) {
+        apart = 0;
+        for (int c = 0; c < 3; ++c)
+            apart += std::fabs(skin.centre[b * 3 + c] - elbow[c]);
+        if (apart < 2e-3 * arm)
+            bone = b;
+    }
+    const FingerPiece* piece = bone >= 0 && arm > 1e-4 ? FingersOf(draw, elbow, arm / 0.9) : nullptr;  // (0.9 ft: hand_shape.h's)
+    if (!piece)
+        return;
+    tear.glove = piece->shape;
+    const fingers::Angles a = fingers::Tear(piece->shape, tear.tear.time, tricks::kTearBack, tear.tear.share);
+    GLfloat turns[fingers::kFingers * 3];
+    for (int f = 0; f < fingers::kFingers; ++f)
+        for (int j = 0; j < 3; ++j)
+            turns[f * 3 + j] = a.degrees[f][j] * 0.01745329f;
+    if (!p.unitSet) {
+        real_glUniform1i(p.table, kFingerUnit);
+        p.unitSet = true;
+    }
+    real_glUniform3fv(p.joints, fingers::kFingers * 3, &piece->rig.joint[0][0]);
+    real_glUniform3fv(p.axes, fingers::kFingers, &piece->rig.axis[0][0]);
+    real_glUniform3fv(p.turns, fingers::kFingers, turns);
+    real_glUniform1f(p.on, static_cast<GLfloat>(bone + 1));
+    ActiveTextureReal(kFingerUnit);
+    BindTextureReal(piece->table);
+    ActiveTextureReal(g_activeUnit);
+    g_fingersOn = true;
+}
+
+void FingersDone()
+{
+    g_fingersOn = false;
+    const auto p = g_fingerPrograms.find(g_program);
+    if (p != g_fingerPrograms.end() && p->second.on >= 0)
+        real_glUniform1f(p->second.on, 0.0f);
+    ActiveTextureReal(kFingerUnit);
+    BindTextureReal(g_boundTextures[kFingerUnit]);
+    ActiveTextureReal(g_activeUnit);
 }
 
 // ---- Jersey flow: your rider's jersey in the wind of your speed (kFlowVertexApply) ----------------
@@ -11945,6 +12147,8 @@ void DrawDone()
 {
     if (g_trickDraw)
         TrickDrawDone();
+    if (g_fingersOn)
+        FingersDone();
     if (g_untuckUnitRestore) {
         g_untuckUnitRestore = false;
         ActiveTextureReal(kUntuckAttachUnit);
