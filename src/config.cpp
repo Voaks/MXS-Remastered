@@ -380,6 +380,9 @@ std::vector<TunableValue> Tunables(const Config& c)
         { L"Graphics",  L"JerseyLooseMinutes",   c.jerseyLooseMinutes },
         { L"Graphics",  L"JerseyFit",            static_cast<double>(c.jerseyFit) },
         { L"Graphics",  L"SupermanTrick",        c.supermanTrick ? 1.0 : 0.0 },
+        { L"Graphics",  L"TearOff",              c.tearOff ? 1.0 : 0.0 },
+        { L"Graphics",  L"GoggleDirt",           c.goggleDirt },
+        { L"Graphics",  L"GoggleDirtMinutes",    c.goggleDirtMinutes },
         { L"Graphics",  L"ShadowSoftness",       c.shadowSoftness },
         { L"Graphics",  L"Headlight",            c.headlight },
         { L"Graphics",  L"HeadlightBeamDeg",     c.headlightBeamDeg },
@@ -519,6 +522,7 @@ bool SaveConfig()
         { L"Replay",   L"PlayKeyframesKey", g_config.replayPlayKeysKey },
         { L"Replay",   L"GreenScreenKey", g_config.replayGreenKey },
         { L"Look",     L"TrickKey",       g_config.trickKey },
+        { L"Look",     L"TearOffKey",     g_config.tearOffKey },
     };
     for (const auto& k : keys) {
         wchar_t text[16];
@@ -531,6 +535,7 @@ bool SaveConfig()
         { L"LookRightControl", g_config.lookRightControl },
         { L"LookBackControl",  g_config.lookBackControl },
         { L"TrickControl",     g_config.trickControl },
+        { L"TearOffControl",   g_config.tearOffControl },
     };
     for (const auto& l : looks) {
         wchar_t text[32];
@@ -671,6 +676,9 @@ void CopyTunables(const Config& from, Config& to)
     to.jerseyFlow           = from.jerseyFlow;
     to.jerseyUntuck         = from.jerseyUntuck;
     to.supermanTrick        = from.supermanTrick;
+    to.tearOff              = from.tearOff;
+    to.goggleDirt           = from.goggleDirt;
+    to.goggleDirtMinutes    = from.goggleDirtMinutes;
     to.jerseyLooseMinutes   = from.jerseyLooseMinutes;
     to.jerseyFit            = from.jerseyFit;
     to.shadowMapSize        = from.shadowMapSize;
@@ -954,6 +962,7 @@ Config ParseConfig(const Config& base)
         { L"LookRightControl", &Config::lookRightControl },
         { L"LookBackControl",  &Config::lookBackControl },
         { L"TrickControl",     &Config::trickControl },
+        { L"TearOffControl",   &Config::tearOffControl },
     };
     for (const auto& l : looks) {
         char name[64] = "";
@@ -1042,6 +1051,7 @@ Config ParseConfig(const Config& base)
     c.replayPlayKeysKey = ReadInt(L"Replay", L"PlayKeyframesKey", c.replayPlayKeysKey);
     c.replayGreenKey    = ReadInt(L"Replay", L"GreenScreenKey", c.replayGreenKey);
     c.trickKey          = ReadInt(L"Look", L"TrickKey", c.trickKey);
+    c.tearOffKey        = ReadInt(L"Look", L"TearOffKey", c.tearOffKey);
     c.replayMount     = ReadInt(L"Replay", L"GoProMount", oldView >= 1 ? oldView - 1 : oldMount);
     c.replayDistance = ReadDouble(L"Replay", L"Distance", c.replayDistance);
     c.replayHeight   = ReadDouble(L"Replay", L"Height", c.replayHeight);
@@ -1088,6 +1098,9 @@ Config ParseConfig(const Config& base)
     c.jerseyFlow       = Clamp(ReadDouble(L"Graphics", L"JerseyFlow", c.jerseyFlow), 0.0, 1.0);
     c.jerseyUntuck     = Clamp(ReadInt(L"Graphics", L"JerseyUntuck", c.jerseyUntuck), 0, 2);
     c.supermanTrick    = ReadInt(L"Graphics", L"SupermanTrick", c.supermanTrick) != 0;
+    c.tearOff          = ReadInt(L"Graphics", L"TearOff", c.tearOff) != 0;
+    c.goggleDirt       = Clamp(ReadDouble(L"Graphics", L"GoggleDirt", c.goggleDirt), 0.0, 1.0);
+    c.goggleDirtMinutes = Clamp(ReadDouble(L"Graphics", L"GoggleDirtMinutes", c.goggleDirtMinutes), 0.5, 10.0);
     c.jerseyLooseMinutes = Clamp(ReadDouble(L"Graphics", L"JerseyLooseMinutes", c.jerseyLooseMinutes), 1.0, 30.0);
     c.jerseyFit        = Clamp(ReadInt(L"Graphics", L"JerseyFit", c.jerseyFit), 0, 1);
     c.shadowMap        = ReadInt(L"Graphics", L"ShadowMap", c.shadowMap) != 0;
@@ -1298,6 +1311,8 @@ Config ParseConfig(const Config& base)
     c.dirtShade            = Clamp(c.dirtShade, 0, 2);
     c.jerseyUntuck         = Clamp(c.jerseyUntuck, 0, 2);
     c.jerseyLooseMinutes   = Clamp(c.jerseyLooseMinutes, 1.0, 30.0);
+    c.goggleDirt           = Clamp(c.goggleDirt, 0.0, 1.0);
+    c.goggleDirtMinutes    = Clamp(c.goggleDirtMinutes, 0.5, 10.0);
     c.jerseyFit            = Clamp(c.jerseyFit, 0, 1);
     c.keepViewMethod       = Clamp(c.keepViewMethod, 0, 1);
     c.headlight            = Clamp(c.headlight, 0.0, 1.0);

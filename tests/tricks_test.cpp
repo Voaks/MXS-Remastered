@@ -184,6 +184,130 @@ int main(int argc, char** argv)
         Check(late < 0.001, "home before landing, let go whenever", late);
     }
 
+    // The goggles' tear-off: in every stance, the bike turned every way, in the game's two layouts, seen from outside and
+    // from the eye: the hand gets to the goggles and back, its bones keep their lengths, nothing snaps. From the eye only the left
+    // arm moves; from outside the whole body goes with it, the right hand on its grip and the boots on their pegs.
+    printf("-- the tear-off\n");
+    for (const auto& stance : stances) {
+        double zero = 0, others = 0, length = 0, fast = 0, jolt = 0, spin = 0, off = 0, end = 0, strip = 0, planted = 0, stretch = 0, chest = 0, sway = 0, nod = 0, bodySpin = 0, bodyJolt = 0, limp = 0, lens = 0;
+        for (int way = 0; way < 12; ++way) {
+            const int turn = way % 3;
+            const bool transposed = (way / 3) % 2 != 0, eye = way >= 6;
+            const M m = turn == 0 ? Turn({ 1, 0, 0 }, 0) : turn == 1 ? Turn({ 0, 0, 1 }, 80) : Turn({ 0.3, 1, 0.2 }, 130);
+            const Pose ride = Moved(Riding(stance.lean, stance.hips), m, V{ 400.0 * turn, 30, -900.0 * turn });
+            const auto Flip = [&](Pose& p) {
+                if (transposed)
+                    for (int b = 0; b < 9; ++b)
+                        for (int r = 0; r < 3; ++r)
+                            for (int c = r + 1; c < 3; ++c)
+                                std::swap(p.r[b * 9 + r * 3 + c], p.r[b * 9 + c * 3 + r]);
+            };
+            Pose sent = ride;
+            Flip(sent);
+            const tricks::Bones bones{ 9, kCentre, sent.p, sent.r, transposed };
+            tricks::Skeleton s;
+            tricks::Seat seat;
+            tricks::HeadPose head;
+            if (!tricks::Find(bones, s) || !tricks::FindSeat(bones, s, seat) || !tricks::GuessHead(bones, s, seat, head)) {
+                Check(false, "the rider's head is found");
+                continue;
+            }
+            tricks::Tear t;
+            tricks::Film film;
+            const double dt = 1.0 / 240;
+            V before[2] = {}, neckWas[2] = {};
+            Pose last{};
+            int n = 0;
+            for (double now = 0; now < 2.0; now += dt, ++n) {
+                const bool on = tricks::StepTear(t, n ? dt : 0.0, now < 0.3, true);
+                Pose o = sent;
+                double hand[3] = {};
+                tricks::HeadMove move;
+                if (on && !tricks::TearOff(bones, s, seat, head, eye, t, o.p, o.r, move, hand))
+                    Check(false, "the tear-off's pose");
+                if (on && t.time >= tricks::kTearPull) {
+                    if (!film.live) {
+                        const double still[3] = {};
+                        if (!eye) {
+                            const tricks::HeadPose at = tricks::Moved(head, move);
+                            lens = std::max(lens, Len(V{ at.at[0] - hand[0], at.at[1] - hand[1], at.at[2] - hand[2] }));
+                        }
+                        tricks::StartFilm(film, eye ? head : tricks::Moved(head, move), eye, 1.0, hand, still, 0.4);
+                    }
+                }
+                tricks::StepFilm(film, dt, on && t.time < tricks::kTearLetGo ? hand : nullptr, 3.2808, -1e9);
+                for (int k = 0; film.live && k + 1 < tricks::Film::kPoints; ++k)
+                    strip = std::max(strip, std::fabs(Len(V{ film.at[k][0] - film.at[k + 1][0], film.at[k][1] - film.at[k + 1][1], film.at[k][2] - film.at[k + 1][2] }) / film.step - 1));
+                Flip(o);
+                for (int k = 0; k < 27; ++k) {
+                    const double e = std::fabs(o.p[k] - ride.p[k]);
+                    if (n == 0)
+                        zero = std::max(zero, e);
+                    else if (eye && k / 3 != 0 && k / 3 != 2)
+                        others = std::max(others, e);
+                    if (!on)
+                        end = std::max(end, e);
+                }
+                if (!eye) {
+                    planted = std::max({ planted, Len(Palm(o, 1) - Palm(ride, 1)), Len(Sole(o, 0) - Sole(ride, 0)), Len(Sole(o, 1) - Sole(ride, 1)) });
+                    for (int i = 0; i < 2; ++i) {  // (each joint where the bone above it ends; the left shoulder comes up a little)
+                        const auto Bone = [&](int b) { return V{ o.p[b * 3], o.p[b * 3 + 1], o.p[b * 3 + 2] }; };
+                        const double elbow = Len(Carry(o, 2 + i, C(i)) - Bone(i)), knee = Len(Carry(o, 6 + i, C(4 + i)) - Bone(4 + i));
+                        const double shoulder = Len(Carry(o, 8, C(2 + i)) - Bone(2 + i)) - (i ? 0.0 : 0.1), hip = Len(Carry(o, 8, C(6 + i)) - Bone(6 + i));
+                        stretch = std::max({ stretch, elbow, knee, shoulder, hip });
+                    }
+                    double trace = 0;
+                    for (int k = 72; k < 81; ++k)
+                        trace += double(o.r[k]) * ride.r[k];
+                    chest = std::max(chest, std::acos(std::min(1.0, (trace - 1) / 2)) * 57.2958);
+                    sway = std::max(sway, Len(V{ o.p[24] - ride.p[24], o.p[25] - ride.p[25], o.p[26] - ride.p[26] }));
+                    nod = std::max(nod, std::acos(std::min(1.0, (move.r[0] + move.r[4] + move.r[8] - 1) / 2)) * 57.2958);
+                    const V neck = Carry(o, 8, V{ 0, 0.995, 0.01 });
+                    if (n > 1)
+                        bodyJolt = std::max(bodyJolt, Len(neck - neckWas[0] * 2 + neckWas[1]) / (dt * dt));
+                    neckWas[1] = neckWas[0];
+                    neckWas[0] = neck;
+                }
+                length = std::max(length, Len(Carry(o, 2, C(0)) - V{ o.p[0], o.p[1], o.p[2] }));
+                const V palm = Palm(o, 0);
+                if (std::fabs(t.time - 0.5) < dt)  // (from the eye, or the helmet's origin, to the hand)
+                    off = std::max(off, Len(palm - V{ head.at[0], head.at[1], head.at[2] }));
+                if (n > 0)
+                    fast = std::max(fast, Len(palm - before[0]) / dt);
+                if (n > 1)
+                    jolt = std::max(jolt, Len(palm - before[0] * 2 + before[1]) / (dt * dt));
+                before[1] = before[0];
+                before[0] = palm;
+                for (int b = 0; b < 9 && n > 0; ++b) {
+                    double trace = 0;
+                    for (int k = 0; k < 9; ++k)
+                        trace += double(o.r[b * 9 + k]) * last.r[b * 9 + k];
+                    const double rate = std::acos(std::min(1.0, (trace - 1) / 2)) * 57.2958 / dt;
+                    (b == 0 || b == 2 ? spin : b == 8 ? bodySpin : limp) = std::max(b == 0 || b == 2 ? spin : b == 8 ? bodySpin : limp, rate);
+                }
+                last = o;
+            }
+        }
+        printf("   %s\n", stance.name);
+        Check(zero < 1e-4 && end < 1e-6, "it starts and ends at the game's own pose", zero);
+        Check(others < 1e-6, "from the eye only the left arm moves", others);
+        Check(planted < 0.02, "the right hand and the boots stay where they are (ft)", planted);
+        Check(stretch < 0.02, "the joints hold together (ft)", stretch);
+        Check(chest > 15 && chest < 40, "the chest goes with it (deg)", chest);
+        Check(sway > 0.03 && sway < 0.4, "the hips shift (ft)", sway);
+        Check(nod > 12 && nod < 45, "the head follows (deg)", nod);
+        Check(lens < 1.2, "the film comes off the moved goggles (ft from the head to the hand)", lens);
+        Check(bodySpin < 200, "the body doesn't jerk round (deg/s)", bodySpin);
+        Check(bodyJolt < 80, "nor jolt (the neck, ft/s^2)", bodyJolt);
+        Check(limp < 500, "nor do the other limbs snap (deg/s)", limp);
+        Check(off > 0.3 && off < 1.1, "the hand's at the goggles (ft from the head's origin)", off);
+        Check(length < 0.01, "the arm keeps its length (ft)", length);
+        Check(fast < 18, "the hand doesn't rush (ft/s)", fast);
+        Check(jolt < 500, "nothing jolts (ft/s^2)", jolt);
+        Check(spin < 900, "the arm doesn't snap round (deg/s)", spin);
+        Check(strip < 0.35, "the film keeps its length (part of it)", strip);
+    }
+
     if (argc > 1) {
         FILE* f = nullptr;
         if (fopen_s(&f, argv[1], "w") != 0 || !f)

@@ -2600,6 +2600,25 @@ const RowDef kRows[] = {
     KeyRow(kTabExperimental, nullptr,           "Trick key", &Config::trickKey).Child()
         .Help("The same on the keyboard: hold it in the air. Click it, then press the new key. Backspace clears "
               "it, Esc cancels. Pick one the game doesn't use."),
+    Toggle(kTabExperimental, nullptr,           "Goggle tear-off", &Config::tearOff)
+        .Help("Experimental. Press the tear-off button and your rider reaches up with the left hand, pulls a "
+              "tear-off off the goggles and throws it away. On the ground or in the air, in 1st and 3rd person. "
+              "Only a picture: the bike rides just the same, and only you see it. Pick the button below."),
+    PadRow(kTabExperimental, nullptr,           "Tear-off button", &Config::tearOffControl).Child()
+        .Help("Press it once for a tear-off. Click it, then press any button, trigger or paddle on your "
+              "controller, or push a stick the way you want. Backspace clears it, Esc cancels. Pick one the game "
+              "doesn't use: the game still gets it too."),
+    KeyRow(kTabExperimental, nullptr,           "Tear-off key", &Config::tearOffKey).Child()
+        .Help("The same on the keyboard: press it once. Click it, then press the new key. Backspace clears it, "
+              "Esc cancels. Pick one the game doesn't use."),
+    Slider(kTabExperimental, nullptr,           "Dirt on your goggles", &Config::goggleDirt, 0.0, 1.0, 0.01, 100.0, 0, "%", "Off").Child()
+        .Help("Dirt builds up on the screen as you ride, spot by spot, until you pull a tear-off: it comes off "
+              "with it. How much of the screen it covers when it's as dirty as it gets. A rejoin or a new race "
+              "starts clean. Needs the shaders on."),
+    Slider(kTabExperimental, nullptr,           "Time to get dirty", &Config::goggleDirtMinutes, 0.5, 10.0, 0.5, 1.0, 1, " min").Child()
+        .Help("About how long you ride before your goggles are as dirty as they get. Faster when you ride fast, "
+              "in the rain, or (with Roost on every bike) right behind another bike throwing dirt at you; "
+              "standing still, nothing lands on them."),
     // ======== REPLAY ========
     Toggle(kTabReplay, "REPLAY CONTROLS",  "Replay controls",      &Config::replayControls)
         .Help("A control bar over replays you watch (a saved replay, or one played from the game's menu) - never "
@@ -3708,6 +3727,8 @@ bool WeatherRowHidden(const RowDef& def, const Config& cfg)
            (def.number == &Config::jerseyLooseMinutes && cfg.jerseyUntuck != 2) ||
            (def.option == &Config::jerseyFit && cfg.jerseyUntuck == 0) ||
            ((def.pad == &Config::trickControl || def.key == &Config::trickKey) && !cfg.supermanTrick) ||
+           ((def.pad == &Config::tearOffControl || def.key == &Config::tearOffKey || def.number == &Config::goggleDirt) && !cfg.tearOff) ||
+           (def.number == &Config::goggleDirtMinutes && (!cfg.tearOff || cfg.goggleDirt <= 0.0)) ||
            (lightsRow && !cfg.stadiumLights);
 }
 
@@ -3759,6 +3780,7 @@ const char* KeyConflict(int vk, int Config::* field, const Config& cfg)
         { &Config::dumpKey,         "THE FRAME DUMP KEY (MXCAM.INI)" },
         { &Config::traceKey,        "THE TRACE KEY (MXCAM.INI)" },
         { &Config::trickKey,        "THE TRICK KEY" },
+        { &Config::tearOffKey,      "THE TEAR-OFF KEY" },
     };
     for (const auto& b : bound)
         if (b.key != field && cfg.*b.key == vk)
@@ -3792,6 +3814,7 @@ void ListenForPad(double now)
         { &Config::lookRightControl, "LOOK RIGHT" },
         { &Config::lookBackControl,  "LOOK BACK" },
         { &Config::trickControl,     "THE TRICK BUTTON" },
+        { &Config::tearOffControl,   "THE TEAR-OFF BUTTON" },
     };
     for (const auto& l : looks) {
         if (control != gamepad::kNone && l.field != def.pad && cfg.*l.field == control) {
@@ -3832,8 +3855,8 @@ void ListenForKey(double now)
     Config& cfg = EditConfig();
     char text[128], label[64];
     Upper(def.label, label, sizeof label);
-    if (def.key == &Config::trickKey && (vk == VK_BACK || vk == VK_DELETE))
-        vk = 0;  // (the one key that can be left unbound)
+    if ((def.key == &Config::trickKey || def.key == &Config::tearOffKey) && (vk == VK_BACK || vk == VK_DELETE))
+        vk = 0;  // (the keys that can be left unbound)
     if (const char* conflict = KeyConflict(vk, def.key, cfg)) {
         snprintf(text, sizeof text, "%s IS ALREADY %s", KeyName(vk), conflict);
         SetStatus(text, now);

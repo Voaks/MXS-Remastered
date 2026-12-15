@@ -892,7 +892,7 @@ void TestHillField()
             f.heights[static_cast<size_t>(j) * f.w + i] = static_cast<float>(z < -6.8 ? (-6.8 - z) * 0.57735 : 0.0);
         }
 }
-bool HillTiltWantsHeights() { return (GetConfig().hillTilt > 0.0 || GetConfig().supermanTrick) && !g_hillField.tried; }  // (and the tricks')
+bool HillTiltWantsHeights() { return (GetConfig().hillTilt > 0.0 || GetConfig().supermanTrick || GetConfig().tearOff) && !g_hillField.tried; }  // (and the tricks')
 void HillTiltNewTrack() { g_hillField = HillField{}; }
 bool HillGroundAt(double x, double z, double& y)
 {
@@ -2615,8 +2615,11 @@ void TrickDrawDone();
 double TrickAmount();                              // (for the trace)
 double TrickAirLeft();
 double TrickHeight();
+double TearSeconds();
+double GoggleDirt();
 // The draw about to be made: 0 as the game has it, 1 your rider's with the trick's bones (hiddenPosition and
-// hiddenRotation hold them), 2 your helmet, moved with the trick (g_trickHelmet). Until DrawDone.
+// hiddenRotation hold them), 2 your helmet, moved with the trick (g_trickHelmet), 3 your rider's as 1 with the torso
+// and head hidden as well (first person: the whole pose, for its shadow, is in g_trickCast). Until DrawDone.
 int  g_trickDraw = 0;
 bool g_drawBothSides = false;  // the draw about to be made: the untucked jersey's piece (SetJerseyFlow), drawn both sides
 bool g_cullFace = false;       // GL_CULL_FACE, as the game set it
@@ -2659,7 +2662,7 @@ void PrepareSkinnedDraw(const DrawCall& draw)
         static const GLfloat zero[3] = { 0, 0, 0 }, identity[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
         postfx::NoteSkeleton(g_program, zero, zero, identity, false, 1, skin->rawView);
     }
-    if (bones == 0 && skin->haveView && GetConfig().supermanTrick)
+    if (bones == 0 && skin->haveView && (GetConfig().supermanTrick || GetConfig().tearOff))
         TrickHelmet(*skin, draw);
     if (complete && bones == 2 && GetConfig().racingFlags)  // (a flagger's flag?)
         NoteFlagDraw(*skin, draw);
@@ -2675,7 +2678,7 @@ void PrepareSkinnedDraw(const DrawCall& draw)
                              skin->rawView, g_boundTextures[0]);
 
     const Config& cfg = GetConfig();
-    if (complete && cfg.supermanTrick && TrickRider(*skin))
+    if (complete && (cfg.supermanTrick || cfg.tearOff) && TrickRider(*skin))
         return;  // (your rider, in the middle of a trick: drawn with the trick's bones)
     bool hidden[kMaxBones] = {};
     double rest[3] = {}, size = 0;
@@ -4965,7 +4968,7 @@ void StartTrace(double seconds)
                      "sh_real_body_along,marks_repressed,marks_repress_waiting,marks_others_cached,marks_ms,marks_window_still,"
                      "gpu_shadow_flush_ms,gpu_effects_ms,cpu_shadow_flush_ms,cpu_effects_ms,cpu_cast_now_ms,cpu_wheel_watch_ms,"
                      "sh_boxed_out/in,cpu_draw_hooks_ms,draws_hooked,sh_flush_kindices_c0/c1/c2/c3,draw_parts_ms_snapshots/checks/bones/wheels/shadow/dirt/wet,"
-                     "see_redrawn,see_calls,see_flushes,cpu_see_redraw_ms,cpu_see_ready_ms,see_far_left_out,whip,game_step_ms,bike_rest,camera_rest,lean_along,lean_pitch_deg,lean_shift,keep_tilt_deg,keep_turn_deg,keep_below_deg,keep_edge_deg,keep_pull_m,flip,hill_tilt_deg,hill_target_deg,hill_slope_deg,trick,trick_air_left_s,trick_height_m\n");
+                     "see_redrawn,see_calls,see_flushes,cpu_see_redraw_ms,cpu_see_ready_ms,see_far_left_out,whip,game_step_ms,bike_rest,camera_rest,lean_along,lean_pitch_deg,lean_shift,keep_tilt_deg,keep_turn_deg,keep_below_deg,keep_edge_deg,keep_pull_m,flip,hill_tilt_deg,hill_target_deg,hill_slope_deg,trick,trick_air_left_s,trick_height_m,tear_s,goggle_dirt\n");
     // Times are relative to the key press: the history before it is negative.
     const double now = camera::ContentTime();
     g_traceFrames = 0;
@@ -5013,7 +5016,7 @@ void TraceFrame(bool captured)
             "%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,"
             "%.3f,%.1f,%.2f,%.2f,%.2f,%.2f,%.2f,%.1f,"
             "%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,"
-            "%.1f,%d,%d,%d,%d,%s,%s,%.3f,%.2f,%.2f,%.2f,%.4f,%.2f,%.4f,%.2f,%.2f,%.2f,%.2f,%.3f,%.3f,%.2f,%.2f,%.2f,%.3f,%.2f,%.2f\n",
+            "%.1f,%d,%d,%d,%d,%s,%s,%.3f,%.2f,%.2f,%.2f,%.4f,%.2f,%.4f,%.2f,%.2f,%.2f,%.2f,%.3f,%.3f,%.2f,%.2f,%.2f,%.3f,%.2f,%.2f,%.2f,%.3f\n",
             t.rawIntervalMs, t.dtMs, g_camera.previews, g_camera.otherRotations,
             t.cut ? 1 : 0, t.reset ? 1 : 0, t.bikeTracked ? 1 : 0, t.bikeFresh ? 1 : 0, t.customWeight,
             t.rawYaw, t.rawPitch, t.rawRoll, t.bikeYaw, t.bikePitch, t.bikeRoll, t.outYaw, t.outPitch, t.outRoll,
@@ -5024,7 +5027,7 @@ void TraceFrame(bool captured)
             g_ground.note[0] ? g_ground.note : "-", postfx::WheelTraceText(), t.whip, camera::LastStep() * 1000.0,
             t.bikeRestDeg, t.cameraRestDeg, t.leanAlong, t.leanPitchDeg, t.leanShift, t.keepTiltDeg, t.keepTurnDeg,
             t.keepBelowDeg, t.keepEdgeDeg, t.keepPullM, t.flip, g_hillTilt.applied, g_hillTilt.target, g_hillTilt.slope,
-            TrickAmount(), TrickAirLeft(), TrickHeight());
+            TrickAmount(), TrickAirLeft(), TrickHeight(), TearSeconds(), GoggleDirt());
     }
 
     if (!g_trace)
@@ -8052,8 +8055,61 @@ struct TrickState {
     GLfloat  newPosition[kMaxBones * 3] = {}, newRotation[kMaxBones * 9] = {};
     bool     transposed = false;
     tricks::HeadMove head;
+    bool     moved = false;            // the pose isn't the game's own
 };
 TrickState g_trick;
+// Your rider's whole pose, its torso and head not hidden (g_trickDraw 3).
+struct TrickCastPose {
+    GLfloat position[kMaxBones * 3] = {}, rotation[kMaxBones * 9] = {};
+} g_trickCast;
+
+// The goggles' tear-off (Config::tearOff; tricks.h Tear), and the dirt on them (Config::goggleDirt). Your rider's
+// posed as in a trick (TrickRider), in first person as well.
+struct TearState {
+    bool         ready = false;        // riding: a tear-off can be done this frame
+    bool         third = false;        // the game's camera in third person
+    bool         pressed = false;      // the button, last frame
+    double       wanted = 0;           // pressed, and your rider not found yet: so much longer
+    tricks::Tear tear;
+    // Where your helmet is drawn (third person): off your torso bone, in the world.
+    bool     haveHelmet = false;
+    unsigned helmetFrame = 0;
+    double   helmetFrom[3] = {}, helmetTurn[9] = {};
+    double   torso[3] = {}, torsoAt = -1, velocity[3] = {};  // your rider's speed, off its own torso
+    // The sheets of film: the one in the hand, and those flying.
+    static constexpr int kFilms = 4;
+    tricks::Film films[kFilms];
+    int      inHand = -1;
+    double   filmAt = 0;
+    int      pulled = 0;               // tear-offs so far (which film, which spots next)
+    // The dirt.
+    bool     came = false;             // this tear-off has taken it
+    double   dirt = 0, slide = -1;     // how far it's built up (0..1), and on its way off (0..1; negative: not)
+    int      resets = -1;
+};
+TearState g_tear;
+
+double TearSeconds() { return g_tear.tear.time; }
+double GoggleDirt() { return g_tear.dirt; }
+bool TearWanted() { return g_tear.ready && (g_tear.tear.time >= 0 || g_tear.wanted > 0); }
+
+// The films as they are now, to be drawn.
+void ShowFilms()
+{
+    postfx::FilmPiece pieces[TearState::kFilms];
+    int count = 0;
+    for (const tricks::Film& f : g_tear.films) {
+        if (!f.live)
+            continue;
+        postfx::FilmPiece& p = pieces[count++];
+        static_assert(postfx::FilmPiece::kPoints == tricks::Film::kPoints, "the same points");
+        std::copy(&f.at[0][0], &f.at[0][0] + 3 * tricks::Film::kPoints, &p.at[0][0]);
+        tricks::FilmEdges(f, p.half);
+        p.seed = f.seed;
+        p.alpha = std::min(1.0, std::max(0.0, tricks::kFilmSeconds - std::max(0.0, f.age)));
+    }
+    postfx::SetFilms(pieces, count);
+}
 struct TrickHelmetDraw {
     GLfloat raw[16] = {}, uploaded[16] = {};  // moved: as ProgramModelview's
 } g_trickHelmet;
@@ -8120,6 +8176,106 @@ void TrickSpeed()
     }
 }
 
+// The goggles' tear-off, once a frame: its button, the films in the air, and the dirt on the lens.
+void TearFrame(const Config& cfg, double now, double dt)
+{
+    TearState& t = g_tear;
+    TrickState& k = g_trick;
+    // (Tests: MXCAM_TEST_TEAR_AT - its button pressed that many seconds in; never a key sent anywhere.
+    // MXCAM_TEST_GOGGLES - the goggles that dirty from the start.)
+    const auto Number = [](const char* name) {
+        char text[16] = "";
+        return GetEnvironmentVariableA(name, text, sizeof text) > 0 ? atof(text) : -1.0;
+    };
+    static const double testAt = Number("MXCAM_TEST_TEAR_AT"), testDirt = Number("MXCAM_TEST_GOGGLES");
+    static const double began = now;
+    const bool third = postfx::ThirdPersonCamera();
+    const bool key = cfg.tearOffKey > 0 && cfg.tearOffKey < 256 && GameHasFocus() && (GetAsyncKeyState(cfg.tearOffKey) & 0x8000) != 0;
+    const bool pad = cfg.tearOffControl != gamepad::kNone && gamepad::IsDown(cfg.tearOffControl);
+    const bool pressed = ((key || pad) && !OverlayPanelOpen()) || (testAt >= 0 && now - began >= testAt && now - began < testAt + 0.2);
+    const bool press = pressed && !t.pressed;
+    t.pressed = pressed;
+    t.ready = cfg.tearOff && replay::Current() == replay::Mode::Off && !replay::Watching() && !gamertags::Watching();
+    if (!t.ready || third != t.third) {  // (another camera: your rider's found another way)
+        if (TearWanted() || t.tear.time >= 0)
+            TrickForget();
+        t.tear = tricks::Tear{};
+        t.wanted = 0;
+        t.haveHelmet = false;
+        t.third = third;
+    }
+    // Your rider on its bike, and found: it can start (or go on).
+    if (k.have && now - k.seenAt > 0.3)
+        TrickForget();
+    const bool onBike = k.have && k.haveSeat && k.seat.onBike;
+    if (t.ready && press && t.tear.time < 0)
+        t.wanted = 0.4;
+    const bool was = t.tear.time >= 0;
+    static int told = 0;
+    if (tricks::StepTear(t.tear, dt, t.wanted > 0, onBike && k.timing.amount <= 0.0) && !was) {
+        t.wanted = 0;
+        t.came = false;
+        if (told < 100) {
+            ++told;
+            Log("tear-off: pulled (%s; the goggles %.0f%% dirty)", third ? "3rd person" : "1st person", t.dirt * 100.0);
+        }
+    } else if (t.wanted > 0 && (t.wanted -= dt) <= 0 && told < 100) {
+        ++told;
+        Log("tear-off: pressed, and none done: %s", !k.have ? "your rider isn't found" : !onBike ? "your rider isn't on the bike" : "in a trick");
+    }
+    if (third && TearWanted()) {
+        double v[3];
+        if (postfx::OwnRiderVelocity(v) && std::isfinite(v[0] + v[1] + v[2]))
+            std::copy(v, v + 3, k.velocity);
+    }
+    // The films flying. (The one in the hand goes with it: TrickRider.)
+    if (t.inHand >= 0 && !(t.tear.time >= 0 && t.tear.time < tricks::kTearLetGo && t.tear.share > 0.5))
+        t.inHand = -1;
+    bool flying = false;
+    for (int i = 0; i < TearState::kFilms; ++i) {
+        tricks::Film& f = t.films[i];
+        if (!f.live)
+            continue;
+        flying = true;
+        if (i == t.inHand)
+            continue;
+        double ground = -1e9;
+        HillGroundAt(f.at[0][0], f.at[0][2], ground);
+        tricks::StepFilm(f, dt, nullptr, TrickUnits(), ground);
+    }
+    if (flying)
+        ShowFilms();
+
+    // ---- The dirt on the goggles: more as you ride, off with the film as it's pulled.
+    if (t.resets != gamelog::ResetCount()) {  // (a rejoin, a new race: clean ones)
+        t.resets = gamelog::ResetCount();
+        t.dirt = testDirt > 0 ? testDirt : 0.0;
+        t.slide = -1;
+    }
+    if (!cfg.tearOff || cfg.goggleDirt <= 0.0) {
+        t.dirt = testDirt > 0 ? testDirt : 0.0;
+        t.slide = -1;
+    } else {
+        double speed = 0;
+        if (t.ready && t.slide < 0 && postfx::RiderSpeed(speed) && speed > 2.5) {
+            const double weather = cfg.weather == kWeatherRain ? 1.6 : 1.0;
+            const double rate = std::min(1.3, 0.35 + speed / 18.0) * weather + 5.0 * postfx::RoostInFace();
+            t.dirt = std::min(1.0, t.dirt + dt * rate / (60.0 * cfg.goggleDirtMinutes));
+        }
+        if (t.tear.time >= tricks::kTearPull + 0.02 && !t.came) {
+            t.came = true;
+            t.slide = 0;
+        }
+        if (t.slide >= 0 && (t.slide += dt / 0.20) >= 1.0) {
+            t.slide = -1;
+            t.dirt = 0;
+            ++t.pulled;
+        }
+    }
+    const double off = std::max(0.0, t.slide);
+    postfx::SetGoggleDirt(t.ready ? t.dirt : 0.0, 1 + t.pulled % 40, off * off * (3.0 - 2.0 * off));
+}
+
 // Once a frame, at its end: the button, and whether you're in the air.
 void TrickFrame(const Config& cfg)
 {
@@ -8135,14 +8291,16 @@ void TrickFrame(const Config& cfg)
     static const double began = now;
     const bool key = cfg.trickKey > 0 && cfg.trickKey < 256 && GameHasFocus() && (GetAsyncKeyState(cfg.trickKey) & 0x8000) != 0;
     const bool pad = cfg.trickControl != gamepad::kNone && gamepad::IsDown(cfg.trickControl);
-    k.held = ((key || pad) && !OverlayPanelOpen()) || (testHeld >= 0 && now - began >= testHeld);
+    TearFrame(cfg, now, dt);
+    k.held = cfg.supermanTrick && !TearWanted() && (((key || pad) && !OverlayPanelOpen()) || (testHeld >= 0 && now - began >= testHeld));
     const bool before = k.ready;
-    k.ready = !(cfg.enabled && !StandsDown(cfg)) && postfx::ThirdPersonCamera() && replay::Current() == replay::Mode::Off &&
+    k.ready = cfg.supermanTrick && !(cfg.enabled && !StandsDown(cfg)) && postfx::ThirdPersonCamera() && replay::Current() == replay::Mode::Off &&
               !replay::Watching() && !gamertags::Watching();
     if (!k.ready) {
         if (before) {
             k.timing = tricks::Timing{};
-            TrickForget();
+            if (!TearWanted())
+                TrickForget();
         }
         k.airLeft = -1;
         return;
@@ -8153,7 +8311,8 @@ void TrickFrame(const Config& cfg)
     k.rollingFor = rolling ? k.rollingFor + dt : 0.0;
     k.airFor = rolling ? 0.0 : k.airFor + dt;
     if (!(k.held || k.timing.amount > 0.0)) {
-        TrickForget();  // (nothing to follow: no work in the draws)
+        if (!TearWanted())
+            TrickForget();  // (nothing to follow: no work in the draws)
         k.airLeft = -1;
         k.timing.spent = false;
         return;
@@ -8221,8 +8380,10 @@ void TrickFrame(const Config& cfg)
 bool TrickRider(SkinnedProgram& skin)
 {
     TrickState& k = g_trick;
-    if (!k.ready || !(k.held || k.timing.amount > 0.0))
+    TearState& tear = g_tear;
+    if (!(k.ready && (k.held || k.timing.amount > 0.0)) && !TearWanted())
         return false;
+    const bool third = k.ready || tear.third;
     const int n = skin.bones;
     const double u = TrickUnits(), now = camera::ContentTime();
     // This frame's pose, by its bones: each of this piece's in the same place in yours.
@@ -8249,7 +8410,7 @@ bool TrickRider(SkinnedProgram& skin)
                 return false;
             }
         }
-        if (k.timing.amount <= 0.0)
+        if (!k.moved)
             return false;  // (yours, sat: as the game has it)
         std::copy(skin.position, skin.position + skin.positions * 3, skin.hiddenPosition);
         std::copy(skin.rotation, skin.rotation + skin.rotations * 9, skin.hiddenRotation);
@@ -8257,11 +8418,30 @@ bool TrickRider(SkinnedProgram& skin)
             std::copy(k.newPosition + from[b] * 3, k.newPosition + from[b] * 3 + 3, skin.hiddenPosition + b * 3);
             std::copy(k.newRotation + from[b] * 9, k.newRotation + from[b] * 9 + 9, skin.hiddenRotation + b * 9);
         }
+        g_trickDraw = 1;
+        // (First person: your torso and head hidden as ever, Config::hideOwnBody.)
+        bool hidden[kMaxBones] = {};
+        double rest[3] = {}, size = 0;
+        const Config& cfg = GetConfig();
+        if (!third && cfg.enabled && cfg.hideOwnBody && OwnTorso(skin, n, hidden, rest, &size)) {
+            std::copy(skin.hiddenPosition, skin.hiddenPosition + n * 3, g_trickCast.position);
+            std::copy(skin.hiddenRotation, skin.hiddenRotation + n * 9, g_trickCast.rotation);
+            double eye[3];
+            EyeOf(skin.usedView, eye);
+            for (int b = 0; b < n; ++b) {
+                if (!hidden[b])
+                    continue;
+                for (int i = 0; i < 3; ++i)
+                    skin.hiddenPosition[b * 3 + i] = static_cast<GLfloat>(eye[i]);
+                for (int i = 0; i < 9; ++i)
+                    skin.hiddenRotation[b * 9 + i] *= kHiddenBoneScale;
+            }
+            g_trickDraw = 3;
+        }
         UploadSkinnedVectors(skin.positionLoc, skin.positions, skin.hiddenPosition, skin.positionArb);
         UploadSkinnedRotations(skin.rotationLoc, skin.rotations, skin.transposed, skin.hiddenRotation, skin.rotationArb);
         skin.positionEdited = skin.rotationEdited = true;
-        g_trickDraw = 1;
-        DumpCall("^ TRICK  your rider, %.0f%% of the way into the superman", k.timing.amount * 100.0);
+        DumpCall("^ TRICK  your rider, %.0f%% of the way into the superman, %.2f s into a tear-off", k.timing.amount * 100.0, tear.tear.time);
         return true;
     };
     if (Swap())
@@ -8289,7 +8469,11 @@ bool TrickRider(SkinnedProgram& skin)
     // Yours: the one followed (a trick mustn't drop for a frame), or the one the chase camera keeps in its spot.
     const float* tp = skin.position + s.torso * 3;
     bool mine = false;
-    if (k.have) {
+    if (!third) {  // (first person: the one with the game's eye in its head)
+        bool hidden[kMaxBones] = {};
+        double rest[3] = {}, size = 0;
+        mine = OwnTorso(skin, n, hidden, rest, &size);
+    } else if (k.have) {
         const double since = std::min(0.3, std::max(0.0, now - k.seenAt));
         double off2 = 0;
         for (int i = 0; i < 3; ++i) {
@@ -8321,6 +8505,21 @@ bool TrickRider(SkinnedProgram& skin)
     k.seenAt = now;
     for (int i = 0; i < 3; ++i)
         k.torso[i] = tp[i];
+    if (tear.torsoAt >= 0 && now - tear.torsoAt > 1e-4) {  // (its speed, for the film)
+        const double since = now - tear.torsoAt;
+        double v[3], most = 0;
+        for (int i = 0; i < 3; ++i) {
+            v[i] = (tp[i] - tear.torso[i]) / since;
+            most = std::max(most, std::fabs(v[i]));
+        }
+        const bool known = since < 0.1 && most < 80.0 * u;
+        for (int i = 0; i < 3; ++i)
+            tear.velocity[i] = known ? tear.velocity[i] + (v[i] - tear.velocity[i]) * 0.3 : 0.0;
+    }
+    if (now - tear.torsoAt > 1e-4 || tear.torsoAt < 0) {
+        std::copy(k.torso, k.torso + 3, tear.torso);
+        tear.torsoAt = now;
+    }
     k.seat = seat;
     k.bones = n;
     k.transposed = skin.transposed;
@@ -8328,6 +8527,48 @@ bool TrickRider(SkinnedProgram& skin)
     std::copy(skin.position, skin.position + n * 3, k.position);
     if (!tricks::Superman(bones, s, seat, k.timing.amount, k.timing.home, k.timing.seconds, k.newPosition, k.newRotation, k.head))
         return false;
+    k.moved = k.timing.amount > 0.0;
+    if (tear.tear.time >= 0) {
+        // The goggles: your helmet as last drawn - in first person, the eye the picture's drawn from.
+        tricks::HeadPose head;
+        if (!third) {
+            double eye[3];
+            EyeOf(skin.usedView, eye);
+            for (int r = 0; r < 3; ++r) {
+                head.at[r] = eye[r];
+                for (int c = 0; c < 3; ++c)
+                    head.r[r * 3 + c] = skin.usedView[r * 4 + c];
+            }
+        } else if (tear.haveHelmet && g_frameNumber - tear.helmetFrame < 30) {
+            for (int i = 0; i < 3; ++i)
+                head.at[i] = k.torso[i] + tear.helmetFrom[i];
+            std::copy(tear.helmetTurn, tear.helmetTurn + 9, head.r);
+        } else {
+            tricks::GuessHead(bones, s, seat, head);
+        }
+        double hand[3] = {};
+        if (tricks::TearOff(bones, s, seat, head, !third, tear.tear, k.newPosition, k.newRotation, k.head, hand)) {
+            k.moved = true;
+            // The film: in the hand from the pull till it's let go.
+            if (tear.tear.time >= tricks::kTearPull && tear.tear.time < tricks::kTearLetGo && tear.tear.share > 0.5) {
+                if (tear.inHand < 0) {
+                    static unsigned count = 0;
+                    tear.inHand = static_cast<int>(count++ % TearState::kFilms);
+                    tricks::StartFilm(tear.films[tear.inHand], third ? tricks::Moved(head, k.head) : head, !third, u / 3.2808, hand, tear.velocity, std::fmod(0.37 + 0.618 * count, 1.0));
+                    tear.filmAt = now;
+                }
+                tricks::StepFilm(tear.films[tear.inHand], now - tear.filmAt, hand, u, -1e9);
+                tear.filmAt = now;
+                ShowFilms();
+            }
+        }
+        static bool toldTear = false;
+        if (!toldTear && tear.tear.time > 0.3) {
+            toldTear = true;
+            Log("tear-off: your rider posed (program %u, %d bones, %s)", g_program, n,
+                !third ? "by the eye" : tear.haveHelmet ? "by your helmet" : "your helmet not seen: by the torso");
+        }
+    }
     k.posed = true;
     k.posedFrame = g_frameNumber;
     k.posedAt = now;
@@ -8345,7 +8586,8 @@ bool TrickRider(SkinnedProgram& skin)
 void TrickHelmet(const SkinnedProgram& skin, const DrawCall& draw)
 {
     const TrickState& k = g_trick;
-    if (!k.ready || !k.posed || k.timing.amount <= 0.0 || g_frameNumber - k.posedFrame > 2 || !StaticDraw(draw))
+    const bool tearing = TearWanted() && g_tear.third;
+    if (!k.posed || !((k.ready && k.timing.amount > 0.0) || tearing) || g_frameNumber - k.posedFrame > 2 || !StaticDraw(draw))
         return;
     const auto mv = g_programModelview.find(g_program);
     if (mv == g_programModelview.end() || mv->second.frame != g_frameNumber || mv->second.kind != ModelviewKind::Scene ||
@@ -8392,6 +8634,20 @@ void TrickHelmet(const SkinnedProgram& skin, const DrawCall& draw)
         }
         return;
     }
+    if (tearing) {  // (where it is, for the hand to go to the goggles: the next frame's pose)
+        TearState& t = g_tear;
+        t.haveHelmet = true;
+        t.helmetFrame = g_frameNumber;
+        for (int c = 0; c < 3; ++c) {
+            const double scale = std::sqrt(model[c * 4] * model[c * 4] + model[c * 4 + 1] * model[c * 4 + 1] + model[c * 4 + 2] * model[c * 4 + 2]);
+            for (int r = 0; r < 3; ++r)
+                t.helmetTurn[r * 3 + c] = model[c * 4 + r] / std::max(scale, 1e-9);
+        }
+        for (int i = 0; i < 3; ++i)
+            t.helmetFrom[i] = model[12 + i] - (k.torso[i] + k.velocity[i] * since);
+    }
+    if (!k.moved)
+        return;
     // x -> R (x - from) + to, in the world; then into the part's modelview, the game's and ours.
     double move[16] = {}, moved[16], movedRaw[16], correction[16], uploadedD[16], movedUploaded[16];
     for (int r = 0; r < 3; ++r) {
@@ -8435,6 +8691,11 @@ void TrickCastSwap(ProgramModelview& modelview)
             std::swap_ranges(skin->position, skin->position + kMaxBones * 3, skin->hiddenPosition);
             std::swap_ranges(skin->rotation, skin->rotation + kMaxBones * 9, skin->hiddenRotation);
             skin->positionEdited = skin->rotationEdited = !skin->positionEdited;  // (held: these are the program's)
+        }
+    } else if (g_trickDraw == 3) {  // (the torso hidden: the shadow casts skin->position, the program holds the hidden ones)
+        if (SkinnedProgram* skin = FindSkinned(g_program)) {
+            std::swap_ranges(skin->position, skin->position + kMaxBones * 3, g_trickCast.position);
+            std::swap_ranges(skin->rotation, skin->rotation + kMaxBones * 9, g_trickCast.rotation);
         }
     } else if (g_trickDraw == 2) {
         std::swap_ranges(modelview.raw, modelview.raw + 16, g_trickHelmet.raw);
@@ -12104,7 +12365,8 @@ bool EndShaderFrame()
     // changed) turns the head for the next frame. Polled while the menu is open too, for binding.
     camera::Look look = camera::Look::Ahead;
     const Config& lookCfg = GetConfig();
-    const bool trickPad = lookCfg.supermanTrick && lookCfg.trickControl != gamepad::kNone;
+    const bool trickPad = (lookCfg.supermanTrick && lookCfg.trickControl != gamepad::kNone) ||
+                          (lookCfg.tearOff && lookCfg.tearOffControl != gamepad::kNone);
     if (lookCfg.controllerLook || OverlayPanelOpen() || (lookCfg.dabIndicator && dab::NeedsGamepad()) ||
         brake::NeedsGamepad() || trickPad) {
         gamepad::Poll();
@@ -12117,7 +12379,7 @@ bool EndShaderFrame()
         }
     }
     camera::SetLook(look);
-    if (lookCfg.supermanTrick)
+    if (lookCfg.supermanTrick || lookCfg.tearOff || g_trick.ready || g_tear.ready)  // (a frame more once both are off)
         TrickFrame(lookCfg);
     // The mod off, a look just asked for: the next frame's sky, drawn before its camera is
     // known, is to turn with it from its first frame, so a correction (none yet) is on.

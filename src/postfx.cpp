@@ -572,6 +572,11 @@ struct Resources {
     Program bolt;                                  // the lightning's bolt (DrawBolt)
     GLuint  boltVao = 0, boltVbo = 0;
     bool    boltTried = false;
+    Program film;                                  // the goggles' tear-off (DrawFilms)
+    GLuint  filmVao = 0, filmVbo = 0;
+    bool    filmTried = false;
+    Program lensDirt;                              // dirt on the goggles (Config::goggleDirt)
+    bool    lensDirtTried = false;
     Program lensDrops;                             // water on the screen in the rain (Config::screenDrops)
     bool    lensDropsTried = false;
 };
@@ -6831,6 +6836,7 @@ double   g_roostDustCarry = 0, g_roostClodCarry = 0, g_roostDropCarry = 0, g_roo
 Vec3     g_roostLastVel{ 0, 0, 0 }, g_roostAccel{ 0, 0, 0 }, g_roostLastEye{ 0, 0, 0 }, g_roostCamVel{ 0, 0, 0 };
 bool     g_roostHaveVel = false, g_roostHaveEye = false;
 double   g_roostIntensity = 0;  // 0..1.2, eased (for the log / trace)
+double   g_roostInFace = 0;     // other bikes' roost coming at you this frame, 0..1 (RoostInFace)
 int      g_roostOthersNow = 0;  // other bikes throwing roost this frame (for the log)
 uint32_t g_roostRandom = 0x9E3779B9u;
 bool     g_roostLogged = false;
@@ -7205,6 +7211,11 @@ void Roost(const double V[16], const double P[16], Vec3 eye, Vec3 up, Vec3 water
             b.roostDrive = thrown.drive;
             if (thrown.intensity > 0.0)
                 ++g_roostOthersNow;
+            // (Right ahead of you, throwing it back at you: for the dirt on your goggles.)
+            const Vec3 ahead = b.mid - (g_rider.seen ? g_rider.position : eye);
+            const double off = Length(ahead) / u;
+            if (g_rider.seen && off > 1.0 && off < 14.0 && Dot(ahead, forward) > 0.85 * off * u)
+                g_roostInFace = std::fmax(g_roostInFace, Clamp(thrown.intensity, 0.0, 1.0) * Clamp((14.0 - off) / 8.0, 0.0, 1.0));
         }
     }
 
@@ -7590,6 +7601,115 @@ bool MakeBoltResources()
 
 // The screen drops' pass (a fullscreen one, as the others; built on its own, so a driver that
 // can't build it loses only the drops).
+// Dirt on the goggles, as the screen drops below.
+bool MakeLensDirtProgram()
+{
+    if (g_res.lensDirtTried)
+        return g_res.lensDirt.id != 0;
+    g_res.lensDirtTried = true;
+    std::string error;
+    for (const char* version : { "#version 150\n", "#version 130\n" }) {
+        g_res.lensDirt = Program{};
+        g_res.lensDirt.id = BuildProgram(version, shaders::kLensDirt, error);
+        if (g_res.lensDirt.id) {
+            Log("postfx: dirt on the goggles ready (%s)", version[10] == '5' ? "GLSL 150" : "GLSL 130");
+            return true;
+        }
+    }
+    LogInfo("the dirt on the goggles couldn't be built", error);
+    return false;
+}
+
+// The goggles' tear-off: the sheets of film there are (SetFilms), and the dirt on the lens (SetGoggleDirt).
+std::vector<FilmPiece> g_films;
+double g_goggleDirt = 0, g_goggleSeed = 0, g_goggleSlide = 0;
+
+// The light the dirt and the film are seen in: the weather's (dim at night), the dirt brown - muddier in the rain,
+// slush in the snow.
+Vec3 GoggleMud(const Config& cfg, Vec3 light)
+{
+    const Vec3 mud = cfg.weather == kWeatherSnow ? Vec3{ 0.62, 0.64, 0.68 } : cfg.weather == kWeatherRain ? Vec3{ 0.070, 0.047, 0.032 } : Vec3{ 0.120, 0.074, 0.044 };
+    return { mud.x * light.x, mud.y * light.y, mud.z * light.z };
+}
+
+void DrawFilms(const double V[16], Vec3 eye, Vec3 sun, Vec3 light)
+{
+    const Config& cfg = GetConfig();
+    if (!cfg.tearOff)
+        return;
+    if (!g_res.filmTried) {  // (ready before the first pull: built in the middle of it, it hitched)
+        g_res.filmTried = true;
+        static const char* const kAttribs[] = { "a_pos", "a_normal", "a_data" };
+        if (BuildOwnProgram(g_res.film, shaders::kFilmVertex, shaders::kFilmFragment, "the goggles' tear-off", kAttribs, 3)) {
+            g_gl.GenVertexArrays(1, &g_res.filmVao);
+            g_gl.GenBuffers(1, &g_res.filmVbo);
+            g_gl.BindVertexArray(g_res.filmVao);
+            g_gl.BindBuffer(kArrayBuffer, g_res.filmVbo);
+            constexpr GLsizei stride = 10 * sizeof(float);
+            g_gl.VertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, stride, nullptr);
+            g_gl.VertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<const void*>(3 * sizeof(float)));
+            g_gl.VertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<const void*>(6 * sizeof(float)));
+            for (GLuint i = 0; i < 3; ++i)
+                g_gl.EnableVertexAttribArray(i);
+            g_gl.BindVertexArray(g_res.vao);
+        }
+    }
+    if (!g_res.film.id || g_films.empty())
+        return;
+    static std::vector<float> vertices;
+    vertices.clear();
+    constexpr int n = FilmPiece::kPoints;
+    for (const FilmPiece& f : g_films) {
+        Vec3 at[n], half[n], normal[n];
+        for (int i = 0; i < n; ++i) {
+            at[i] = Vec3{ f.at[i][0], f.at[i][1], f.at[i][2] } - eye;
+            half[i] = Vec3{ f.half[i][0], f.half[i][1], f.half[i][2] };
+        }
+        for (int i = 0; i < n; ++i)
+            normal[i] = Normalize(Cross(at[std::min(i + 1, n - 1)] - at[std::max(i - 1, 0)], half[i]));
+        const auto Put = [&](int i, double side) {
+            const Vec3 p = at[i] + half[i] * side;
+            const float v[10] = { static_cast<float>(p.x), static_cast<float>(p.y), static_cast<float>(p.z),
+                                  static_cast<float>(normal[i].x), static_cast<float>(normal[i].y), static_cast<float>(normal[i].z),
+                                  static_cast<float>(i) / (n - 1), static_cast<float>(side), static_cast<float>(f.alpha), static_cast<float>(f.seed) };
+            vertices.insert(vertices.end(), v, v + 10);
+        };
+        for (int i = 0; i + 1 < n; ++i) {
+            Put(i, -1); Put(i + 1, -1); Put(i + 1, 1);
+            Put(i, -1); Put(i + 1, 1); Put(i, 1);
+        }
+    }
+    Program& p = g_res.film;
+    g_gl.UseProgram(p.id);
+    g_gl.BindVertexArray(g_res.filmVao);
+    g_gl.BindBuffer(kArrayBuffer, g_res.filmVbo);
+    g_gl.BufferData(kArrayBuffer, static_cast<ptrdiff_t>(vertices.size() * sizeof(float)), vertices.data(), kStreamDraw);
+    float rotation[9];
+    for (int c = 0; c < 3; ++c)
+        for (int r = 0; r < 3; ++r)
+            rotation[c * 3 + r] = static_cast<float>(V[c * 4 + r]);
+    g_gl.UniformMatrix3fv(p["u_viewRot"], 1, GL_FALSE, rotation);
+    g_gl.UniformMatrix4fv(p["u_proj"], 1, GL_FALSE, g_m.proj);
+    g_gl.UniformMatrix4fv(p["u_invProj"], 1, GL_FALSE, g_m.invProj);
+    g_gl.Uniform1f(p["u_metre"], static_cast<float>(g_unitsPerMetre));
+    g_gl.Uniform2f(p["u_texel"], g_m.texel[0], g_m.texel[1]);
+    Vec(p, "u_sun", Normalize(sun));
+    Vec(p, "u_sky", light * 0.8);
+    Vec(p, "u_sunLight", light * (cfg.weather == kWeatherRain || cfg.weather == kWeatherSnow ? 0.3 : 2.2));
+    Vec(p, "u_mud", GoggleMud(cfg, light));
+    g_gl.Uniform1f(p["u_muddy"], static_cast<float>(0.5 + 0.5 * cfg.goggleDirt));
+    Bind(p, "u_depth", 0, g_res.depth);
+    g_gl.BindFramebuffer(kDrawFramebuffer, g_res.hdr.fbo);
+    g_gl.Viewport(0, 0, g_res.hdr.w, g_res.hdr.h);
+    g_gl.Disable(GL_CULL_FACE);
+    g_gl.Enable(GL_BLEND);
+    g_gl.BlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);  // (premultiplied; the image's alpha kept)
+    g_gl.BlendEquationSeparate(kFuncAdd, kFuncAdd);
+    g_gl.DrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(vertices.size() / 10));
+    g_gl.Disable(GL_BLEND);
+    g_gl.BindVertexArray(g_res.vao);  // (the fullscreen triangle, for the passes after)
+}
+
 bool MakeLensDropsProgram()
 {
     if (g_res.lensDropsTried)
@@ -8415,10 +8535,13 @@ void Render(int w, int h)
         }
     }
     g_roostOthersNow = 0;
+    g_roostInFace = 0;
     if (depthOk)
         Roost(V, P, eye, up, dropColour, now, dt, h);  // (before the weather: the rain and snow fall in front of it)
     else
         g_roost.clear();
+    if (depthOk)
+        DrawFilms(V, eye, lightWorld, g_leafLight);
     if (depthOk && cfg.stadiumLights)
         DrawLampGlow(V, P, h);  // (behind the weather too)
     ReportOtherBikes();
@@ -8581,6 +8704,21 @@ void Render(int w, int h)
             Draw(out);
             current = &out;
         }
+    }
+    // ---- Dirt on the goggles, over the scene as it now is ----
+    if (cfg.tearOff && cfg.goggleDirt > 0.0 && MakeLensDirtProgram() && g_goggleDirt > 0.0 && g_goggleSlide < 1.0) {
+        Target& out = Spare();
+        Program& p = g_res.lensDirt;
+        g_gl.UseProgram(p.id);
+        Bind(p, "u_src", 0, current->tex);
+        g_gl.Uniform1f(p["u_level"], static_cast<float>(g_goggleDirt));
+        g_gl.Uniform1f(p["u_amount"], static_cast<float>(cfg.goggleDirt));
+        g_gl.Uniform1f(p["u_aspect"], static_cast<float>(w) / h);
+        g_gl.Uniform1f(p["u_seed"], static_cast<float>(g_goggleSeed));
+        g_gl.Uniform1f(p["u_slide"], static_cast<float>(g_goggleSlide));
+        Vec(p, "u_mud", GoggleMud(cfg, g_leafLight));
+        Draw(out);
+        current = &out;
     }
     // ---- Screen drops: water on the glass, over the scene as it now is ----
     if (rainOn && cfg.screenDrops > 0.0 && cfg.rainfall > 0.0 && MakeLensDropsProgram()) {
@@ -10493,6 +10631,15 @@ void NoteRiderPoint(const float* centres, const float* positions, const float* r
 
 void NoteBadBones() { g_badBones = true; }
 
+void SetFilms(const FilmPiece* pieces, int count) { g_films.assign(pieces, pieces + std::max(count, 0)); }
+void SetGoggleDirt(double level, double seed, double slide)
+{
+    g_goggleDirt = level;
+    g_goggleSeed = seed;
+    g_goggleSlide = slide;
+}
+double RoostInFace() { return g_roostInFace; }
+
 void NoteSkeleton(unsigned program, const float* centres, const float* positions, const float* rotations, bool transposed,
                   int bones, const float modelview[16], unsigned texture)
 {
@@ -11123,7 +11270,7 @@ void FrameEnd(bool apply)
     g_seeRedrawn = g_seeCalls = g_seeFlushes = 0;
     g_seeRedrawMs = 0;
     // The dab indicator's rider, when the effects didn't look for it this frame (shaders off).
-    if ((cfg.dabIndicator || cfg.brakeSqueal > 0.0 || cfg.windSound > 0.0 || cfg.controllerLook || cfg.enabled || cfg.hillTilt > 0.0 || cfg.supermanTrick) &&
+    if ((cfg.dabIndicator || cfg.brakeSqueal > 0.0 || cfg.windSound > 0.0 || cfg.controllerLook || cfg.enabled || cfg.hillTilt > 0.0 || cfg.supermanTrick || cfg.tearOff) &&
         g_frame.haveView &&
         !g_riderThisFrame &&
         LoadGL()) {

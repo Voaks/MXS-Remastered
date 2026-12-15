@@ -36,6 +36,20 @@ bool OverrideLight(const float* value, int count, int components, float* out);
 // (texture: what's bound for it, 0 not known.)
 // A skinned draw this frame whose bones weren't numbers, not noted: your rider may be the one missing.
 void NoteBadBones();
+
+// The goggles' tear-off (Config::tearOff; tricks.h Film): the sheets of film there are now, each a strip of points with
+// half its width at each (world, game units); kept as given until the next call.
+struct FilmPiece {
+    static constexpr int kPoints = 9;
+    double at[kPoints][3] = {}, half[kPoints][3] = {};
+    double alpha = 1, seed = 0;
+};
+void SetFilms(const FilmPiece* pieces, int count);
+// Dirt on the goggles (Config::goggleDirt): how far it has built up (0..1), which spots, and how far the film that
+// takes it away has slid off (0..1).
+void SetGoggleDirt(double level, double seed, double slide);
+// How much roost from other bikes is coming at you (0..1; only with Config::roostEveryBike).
+double RoostInFace();
 void NoteSkeleton(unsigned program, const float* centres, const float* positions, const float* rotations, bool transposed,
                   int bones, const float modelview[16], unsigned texture = 0);
 

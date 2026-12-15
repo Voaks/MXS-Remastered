@@ -78,6 +78,9 @@ struct Config {
     // (kNone, 0); keybinds too: TrickControl, TrickKey in [Look].
     int    trickControl     = gamepad::kNone;
     int    trickKey         = 0;
+    // The goggles' tear-off's (Config::tearOff), the same way: TearOffControl, TearOffKey in [Look].
+    int    tearOffControl   = gamepad::kNone;
+    int    tearOffKey       = 0;
     double lookSideDeg     = 90.0;        // how far left / right looks turn the head
     double lookTurnSpeed   = 12.0;        // 1/s how quickly the head turns (12: 90 deg in about 0.25 s)
     double apexLook        = 0.0;         // 0..1 in corners the head turns toward the apex
@@ -169,6 +172,9 @@ struct Config {
     double jerseyLooseMinutes = 5.0;      // 1..30 WORKS LOOSE: about how many minutes of riding until it's all the way out
     int    jerseyFit = 0;                 // untucked / works loose: 0 baggy (the jersey flow all over), 1 fitted (tight but for the loose hem)
     bool   supermanTrick = false;         // your rider does a superman in the air while the trick's button is held (tricks.h; 3rd person)
+    bool   tearOff = false;               // a press of its button: your rider pulls a tear-off off the goggles (tricks.h; 1st and 3rd person)
+    double goggleDirt = 0.0;              // 0..1 with it on: dirt builds up on the screen as you ride, gone with the next tear-off (postfx kLensDirt)
+    double goggleDirtMinutes = 2.0;       // 0.5..10 about how many minutes of riding until it's as dirty as it gets
     bool   shadowGround     = true;       // detailed shadows: the ground turned away from the sun is shaded (berm faces, slopes)
     double shadowSoftness   = 0.5;        // 0..1 detailed shadows' edges: 0 crisp, 1 soft (and the steps a
                                           // low sun leaves on a berm's face smoothed the most)

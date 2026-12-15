@@ -57,6 +57,8 @@
 //     tires     your bike rolling past on spinning wheels: a rut behind the rear one, mud on the tire
 //     tireshidden  the same at 5 m/s for ~3.5 s, its wheels no longer drawn after 1.4 s (as the game
 //               doesn't draw them out of view in first person): they must not be lost (MXS_REMASTERED.log)
+//     tearoff   the same rider riding along, a goggle tear-off pulled 1.2 s in, the goggles dirty: the left hand goes up
+//               and comes back, the body goes with it (third person), the dirt's gone after it (MXCAM_TEST_TEAR_FIRST=1: in first person)
 //     rivalstep the other bike alone, updated every 4th frame (network steps): its wheels are still learnt
 //     rivalroost  the same, both bikes speeding up, roost on every bike: the other bike throws roost
 //     rival     another bike and rider 1 m beside yours (nearer the camera) at your speed, your rear wheel not drawn after 1.5 s: no marks of yours on its track
@@ -547,6 +549,15 @@ int main(int argc, char** argv)
                    base.replace(base.find("Shadows=0"), 9, "Shadows=1\nShadowMap=1\nTireMarks=1\nSupermanTrick=1").replace(base.find("TireMarks=0"), 11, "");
         SetEnvironmentVariableA("MXCAM_TEST_HILL_GROUND", "2");
         SetEnvironmentVariableA("MXCAM_TEST_TRICK_HELD", getenv("MXCAM_TEST_BAD_BONES") ? "1.25" : "0.2");  // (bad bones: pressed after them)
+        if (getenv("MXCAM_TEST_TEAR_AT"))  // (a tear-off asked for as well, so many seconds in: in the middle of the trick there's none)
+            settings.replace(settings.find("SupermanTrick=1"), 15, "SupermanTrick=1\nTearOff=1");
+    } else if (mode == "tearoff") {
+        settings = std::string(getenv("MXCAM_TEST_TEAR_FIRST") ? "[General]\nEnabled=1\n" : "[General]\nEnabled=0\n") +
+                   base.replace(base.find("Shadows=0"), 9, "Shadows=1\nShadowMap=1\nTearOff=1\nGoggleDirt=1\nGoggleDirtMinutes=10");
+        SetEnvironmentVariableA("MXCAM_TEST_HILL_GROUND", "2");
+        SetEnvironmentVariableA("MXCAM_TEST_TEAR_AT", "1.2");
+        if (!getenv("MXCAM_TEST_GOGGLES"))
+            SetEnvironmentVariableA("MXCAM_TEST_GOGGLES", "0.8");
     } else if (mode == "hilltilt")  // third person up a 30 degree climb: the chase camera tilted up (MXCAM_TEST_HILL: the setting)
         settings = base + "[Camera]\nHillTilt=" + (getenv("MXCAM_TEST_HILL") ? getenv("MXCAM_TEST_HILL") : "1") + "\n";
     else if (mode == "motion")  // the helmet cam off: its smoothing would take most of the turning out
@@ -1371,11 +1382,13 @@ int main(int argc, char** argv)
     float lastX0 = 0.0f;  // (bikedirt: where your bike stood at the end)
     bool sawIntruder = false;  // (bikedirt: another bike's part against yours was drawn)
     // superman: how far your rider's hips are from where the game has them, frame by frame.
-    struct TrickSample { float t, height, hips, hands, helmetBack; };
+    struct TrickSample { float t, height, hips, hands, helmetBack, right; };
+    const bool tearOff = mode == "tearoff", trickScene = mode == "superman" || tearOff, inHead = tearOff && getenv("MXCAM_TEST_TEAR_FIRST");
+    std::vector<std::pair<float, int>> skySpots;  // (tearoff: when, and how much of the sky is dirtied)
     std::vector<TrickSample> trickSamples;
     GLuint limbArrays[11] = {};
-    const float kUpFeet = 23.0f, kGravityFeet = 32.185f, kTakeOff = getenv("MXCAM_TEST_TRICK_FIRST") ? 3.4f : 1.2f, kAir = 2.0f * kUpFeet / kGravityFeet;
-    if (mode == "superman") {
+    const float kUpFeet = 23.0f, kGravityFeet = 32.185f, kTakeOff = tearOff ? 1.6f : getenv("MXCAM_TEST_TRICK_FIRST") ? 3.4f : 1.2f, kAir = 2.0f * kUpFeet / kGravityFeet;
+    if (trickScene) {
         frames = 100000;
         gl.GenVertexArrays(11, limbArrays);
         // (Each bone's limb at rest: a box. The tenth the helmet's, round its own middle; the eleventh the bike's.)
@@ -1415,17 +1428,17 @@ int main(int argc, char** argv)
     }
     for (int frameIndex = 0; frameIndex < frames; ++frameIndex) {
         float trickTime = 0;
-        if (mode == "superman") {
+        if (trickScene) {
             LARGE_INTEGER count;
             QueryPerformanceCounter(&count);
             trickTime = static_cast<float>(double(count.QuadPart - runStart.QuadPart) / double(frequency.QuadPart));
             if (trickTime > kTakeOff + kAir + 0.6f)
                 frames = frameIndex + 1;
             const float yaw = 0.9f, air = trickTime - kTakeOff;
-            const float high = air > 0 && air < kAir ? kUpFeet * air - 0.5f * kGravityFeet * air * air : 0.0f;
+            const float high = !tearOff && air > 0 && air < kAir ? kUpFeet * air - 0.5f * kGravityFeet * air * air : 0.0f;
             // (MXCAM_TEST_TRICK_FIRST: the first person mod on, in your rider's head to begin with.)
             static const bool first = getenv("MXCAM_TEST_TRICK_FIRST") != nullptr;
-            if (first && trickTime < 2.2f)
+            if (inHead || (first && trickTime < 2.2f))
                 MakeView(0.0f, 6.3f, -39.0f * trickTime - 0.9f, 12.0f, 0.0f, view);
             else
                 // (MXCAM_TEST_REPLAY_ANGLE, with TRICK_FIRST: the chase camera at the replay camera's angle from just after
@@ -1616,12 +1629,12 @@ int main(int argc, char** argv)
         }
 
         // superman: your bike and rider off a jump at 12 m/s, 1.4 s in the air.
-        if (mode == "superman" && bike) {
+        if (trickScene && bike) {
             using namespace riderpose;
             using PFN_GetUniformfv = void(APIENTRY*)(GLuint, GLint, GLfloat*);
             static const auto getUniform = reinterpret_cast<PFN_GetUniformfv>(p_wglGetProcAddress("glGetUniformfv"));
             const float air = trickTime - kTakeOff;
-            const float high = air > 0 && air < kAir ? kUpFeet * air - 0.5f * kGravityFeet * air * air : 0.0f;
+            const float high = !tearOff && air > 0 && air < kAir ? kUpFeet * air - 0.5f * kGravityFeet * air * air : 0.0f;
             const V at{ 0.0, 1.8 + high, -39.0 * trickTime };
             const Pose ride = Moved(Riding(42, { 0, 2.35, 1.15 }), Turn({ 1, 0, 0 }, 0), at);
             UseBike(steelTex);
@@ -1630,7 +1643,7 @@ int main(int argc, char** argv)
             gl.UniformMatrix4fv(bMv, 1, GL_FALSE, mv);
             gl.BindVertexArray(limbArrays[10]);
             p_glDrawElements(GL_TRIANGLES, 36, GL_UNSIGNED_SHORT, nullptr);
-            TrickSample s{ trickTime, high, 0, 0, 0 };
+            TrickSample s{ trickTime, high, 0, 0, 0, 0 };
             for (int b = 0; b < 9; ++b) {  // (a piece a bone, with all the bones in an order of its own, that one first)
                 float c[27], p[27], r[81];
                 for (int i = 0; i < 9; ++i) {
@@ -1670,10 +1683,13 @@ int main(int argc, char** argv)
                     s.hips = static_cast<float>(Apart(C(8)));
                 if (b < 2)
                     s.hands = (std::max)(s.hands, static_cast<float>(Apart(C(b) + V{ b ? 1.18 : -1.18, 0, 0 })));
+                if (b == 1)
+                    s.right = static_cast<float>(Apart(C(b) + V{ 1.18, 0, 0 }));
                 gl.Uniform1i(bCount, 0);
             }
-            // The helmet: no bones, its own modelview, looking ahead over the neck.
+            // The helmet: no bones, its own modelview, looking ahead over the neck. (Not drawn in first person.)
             const V head = Carry(ride, 8, V{ 0, 1.94, -0.1 });
+            if (!inHead) {
             const float helmet[16] = { 1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0,  float(head.x), float(head.y), float(head.z), 1 };
             Mul(view, helmet, mv);
             UseBike(rubberTex);
@@ -1684,6 +1700,7 @@ int main(int argc, char** argv)
             getUniform(bike, bMv, after);  // (the game's again once it's drawn)
             for (int i = 0; i < 16; ++i)
                 s.helmetBack = (std::max)(s.helmetBack, std::fabs(after[i] - mv[i]));
+            }
             trickSamples.push_back(s);
         }
 
@@ -2538,10 +2555,29 @@ int main(int argc, char** argv)
         const bool captureFrame =
             frameIndex == (gamerTags || hideHud || headShadow || rival || stadiumSwap || roostRun || riderFar || (rearHidden && !gateBox) ||
                            getenv("MXCAM_TEST_SECONDS") ? frames - 1 : 11);
-        if (mode == "superman") {  // (pictures along the way: shot0..5.bmp)
-            static const float shots[6] = { 1.0f, 1.45f, 1.6f, 1.9f, 2.25f, 2.55f };
+        if (tearOff && frameIndex % 8 == 0) {  // (how much of the sky, all one colour along a row, is something else)
+            static std::vector<unsigned char> strip(static_cast<size_t>(W) * 60 * 3);
+            p_glReadBuffer(GL_BACK);
+            p_glPixelStorei(GL_PACK_ALIGNMENT, 1);
+            p_glReadPixels(0, H - 60, W, 60, GL_RGB, GL_UNSIGNED_BYTE, strip.data());
+            int spots = 0;
+            for (int y = 0; y < 60; ++y) {
+                int most[256] = {}, usual = 0;
+                for (int x = 0; x < W; ++x)
+                    ++most[strip[(static_cast<size_t>(y) * W + x) * 3 + 2]];
+                for (int v = 1; v < 256; ++v)
+                    usual = most[v] > most[usual] ? v : usual;
+                for (int x = 0; x < W; ++x)
+                    spots += std::abs(strip[(static_cast<size_t>(y) * W + x) * 3 + 2] - usual) > 40 ? 1 : 0;
+            }
+            skySpots.push_back({ trickTime, spots });
+        }
+        if (trickScene) {  // (pictures along the way: shot0..5.bmp)
+            static const float jumpShots[6] = { 1.0f, 1.45f, 1.6f, 1.9f, 2.25f, 2.55f };
+            static const float tearShots[6] = { 1.0f, 1.65f, 1.82f, 1.88f, 1.97f, 2.4f };
+            const float* const shots = tearOff ? tearShots : jumpShots;
             static int shot = 0;
-            if (shot < 6 && trickTime >= shots[shot] + kTakeOff - 1.2f) {
+            if (shot < 6 && trickTime >= shots[shot] + (tearOff ? 0.0f : kTakeOff - 1.2f)) {
                 std::vector<unsigned char> pixels(static_cast<size_t>(W) * H * 3);
                 p_glFinish();
                 p_glReadBuffer(GL_BACK);
@@ -3799,6 +3835,40 @@ int main(int argc, char** argv)
         Check(landing < 1e-3f && home > 0, "superman: back on the bike before it lands");
         Check(hands > 1.5f, "superman: the hands leave the bars for the seat");
         Check(helmet < 1e-4f, "superman: the helmet's modelview is the game's again after it");
+    } else if (tearOff) {
+        float before = 0, most = 0, after = 0, others = 0, helmet = 0, hips = 0;
+        int dirty = 0, clean = 0, n0 = 0, n1 = 0;
+        for (const TrickSample& s : trickSamples) {
+            if (s.t < 1.1f)
+                before = (std::max)(before, s.hands);
+            if (s.t > 3.2f)
+                after = (std::max)(after, s.hands);
+            most = (std::max)(most, s.hands);
+            if (!inHead)  // (in first person the torso's hidden: moved to the eye)
+                (s.t < 1.1f || s.t > 3.2f ? others : hips) = (std::max)(s.t < 1.1f || s.t > 3.2f ? others : hips, s.hips);
+            others = (std::max)(others, s.right);
+            helmet = (std::max)(helmet, s.helmetBack);
+        }
+        for (const auto& k : skySpots) {
+            if (k.first > 0.3f && k.first < 1.5f) {
+                dirty += k.second;
+                ++n0;
+            } else if (k.first > 2.1f) {
+                clean += k.second;
+                ++n1;
+            }
+        }
+        dirty /= (std::max)(n0, 1);
+        clean /= (std::max)(n1, 1);
+        printf("    tearoff: %zu frames; the left hand moves up to %.2f ft, before it %.4f, after it %.4f; the hips %.3f; the right hand %.4f; "
+               "the sky's dirty pixels %d before, %d after\n", trickSamples.size(), most, before, after, hips, others, dirty, clean);
+        Check(before < 1e-3f && after < 1e-3f, "tearoff: before and after it your rider is as the game has it");
+        Check(most > 1.0f, "tearoff: the left hand goes up to the goggles");
+        Check(others < 5e-3f, "tearoff: the right hand stays on its grip");
+        Check(inHead || (hips > 0.03f && hips < 0.5f), "tearoff: the body goes with it");
+        Check(helmet < 1e-4f || inHead, "tearoff: the helmet's modelview is the game's again after it");
+        Check(dirty > 1500, "tearoff: the goggles are dirty before it");
+        Check(clean < dirty / 10, "tearoff: and clean after it");
     } else if (mode == "hilltilt") {
         // Looking up, the far edge of the ground (the horizon) sits lower in the picture: the first row down a
         // column clear of the HUD squares that isn't the sky's colour.

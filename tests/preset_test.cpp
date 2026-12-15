@@ -73,6 +73,11 @@ int main()
     EditConfig().supermanTrick = true;  // (preset 2's; its button and key are every preset's)
     EditConfig().trickControl = gamepad::ParseControl("A");
     EditConfig().trickKey = 0x54;
+    EditConfig().tearOff = true;
+    EditConfig().goggleDirt = 0.6;
+    EditConfig().goggleDirtMinutes = 3.5;
+    EditConfig().tearOffControl = gamepad::ParseControl("B");
+    EditConfig().tearOffKey = 0x59;
     Check(SaveConfig(), "saved");
 
     // Reload: on preset 2, the others as they were.
@@ -80,6 +85,8 @@ int main()
     ReloadConfig();
     Check(GetConfig().supermanTrick && GetConfig().trickKey == 0x54 && GetConfig().trickControl == gamepad::ParseControl("A") &&
               gamepad::ParseControl("A") != gamepad::kNone, "the trick, its button and its key come back");
+    Check(GetConfig().tearOff && Same(GetConfig().goggleDirt, 0.6) && Same(GetConfig().goggleDirtMinutes, 3.5) && GetConfig().tearOffKey == 0x59 &&
+              GetConfig().tearOffControl == gamepad::ParseControl("B"), "the tear-off, its button and key and the goggles' dirt come back");
     Check(ActivePreset() == 1, "the game starts on the preset in use when saved");
     Check(Same(GetConfig().bloom, 0.1) && GetConfig().hidePitBoard && GetConfig().menuKey == 0x50,
           "preset 2's settings, as saved");

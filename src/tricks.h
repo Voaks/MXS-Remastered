@@ -68,5 +68,56 @@ constexpr double kLandSpare   = 0.12;   // sat again this long before the wheels
 constexpr double kLeastAir    = 0.85;   // no trick started with less air than this left
 double Step(Timing& t, double dt, bool held, double airLeft);
 
+// ---- The goggles' tear-off (Config::tearOff) ----
+// The left hand off the bar, up to the tab at the goggles' left end, a pull out to the side and a flick: a sheet of
+// clear film comes off and flies. The right hand stays on the throttle, the body where the game has it.
+
+// The helmet, or the eye in first person: a point x of it (feet, as the game's helmets are modelled: x to the right,
+// y up, looking at -z, off the base of the neck) is at r x + at. r by row, a rotation.
+struct HeadPose { double at[3] = {}; double r[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 }; };
+// Where a rider's helmet about is, going by its torso and the bike: until the helmet's own draw has been seen.
+bool GuessHead(const Bones& bones, const Skeleton& s, const Seat& seat, HeadPose& out);
+
+struct Tear {
+    double time = -1;      // seconds in (negative: none)
+    double share = 1;      // how much of it is shown: 1, gone in a moment if the rider comes off the bike
+    bool   spent = false;  // the button's press used up: let go before another
+};
+constexpr double kTearGrab    = 0.46;   // the hand's at the tab
+constexpr double kTearPull    = 0.55;   // and pulls
+constexpr double kTearLetGo   = 0.70;   // the film's let go
+constexpr double kTearBack    = 1.36;   // the hand's on the bar again
+constexpr double kTearSeconds = 1.72;   // and the body has settled
+// Stepped once a frame. held: its button. can: your rider's on its bike, and not in another trick. True: one's on.
+bool StepTear(Tear& t, double dt, bool held, bool can);
+
+// Puts the tear-off into position and rotation, which hold the game's pose (or ours). firstPerson: head is the eye,
+// the hand comes up where it's seen. hand: where the film's held. head's move: the helmet's, as the superman's.
+bool TearOff(const Bones& bones, const Skeleton& s, const Seat& seat, const HeadPose& head, bool firstPerson, const Tear& tear,
+             float* position, float* rotation, HeadMove& move, double hand[3]);
+
+// The sheet of film: a strip of points, pulled along by the hand, then loose in the air. World, game units.
+struct Film {
+    static constexpr int kPoints = 9;
+    double at[kPoints][3] = {}, velocity[kPoints][3] = {};
+    double wide[3] = { 0, 1, 0 };  // across the strip at its held end
+    double age = -1;               // seconds since it was let go (negative: in the hand)
+    double step = 0;               // between two of its points
+    double seed = 0;
+    double hand[3] = {};
+    double flick[3] = {};          // the push it's let go with
+    double down = 0;               // seconds it has lain on the ground
+    bool   live = false;
+};
+constexpr double kFilmSeconds = 5.0;   // loose this long, gone by then
+// That head, moved as TearOff moves it: where the film comes off.
+HeadPose Moved(const HeadPose& head, const HeadMove& move);
+// Off the goggles' lens, the hand at its left end. velocity: the bike's.
+void StartFilm(Film& f, const HeadPose& head, bool firstPerson, double unit, const double hand[3], const double velocity[3], double seed);
+// hand: where the hand is now, or null: let go. ground: the height of the ground under it (very low: not known).
+void StepFilm(Film& f, double dt, const double* hand, double unitsPerMetre, double ground);
+// The strip's two edges at each of its points: at[i] + and - half[i].
+void FilmEdges(const Film& f, double half[Film::kPoints][3]);
+
 }  // namespace tricks
 }  // namespace mxcam

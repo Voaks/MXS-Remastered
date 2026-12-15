@@ -3924,6 +3924,178 @@ void main()
 }
 )GLSL";
 
+// ---- The goggles' tear-off (Config::tearOff) -------------------------------------------------------
+// The sheet of film pulled off the goggles (tricks.h Film), drawn into the HDR image after the composite: clear
+// plastic, seen by the sky in it at a slant, its edges, a glint of the sun, and the dirt it came off with.
+constexpr const char* kFilmVertex = R"GLSL(
+in vec3 a_pos;              // from the camera (world directions, game units)
+in vec3 a_normal;
+in vec4 a_data;             // along it 0..1, across it -1..1, how opaque, its own random number
+uniform mat3  u_viewRot;    // world -> view (rotation)
+uniform mat4  u_proj;
+out vec3  v_pos;
+out vec3  v_normal;
+out vec4  v_data;
+out float v_z;
+
+void main()
+{
+    vec3 v = u_viewRot * a_pos;
+    v_pos = a_pos;
+    v_normal = a_normal;
+    v_data = a_data;
+    v_z = -v.z;
+    gl_Position = u_proj * vec4(v, 1.0);
+}
+)GLSL";
+
+constexpr const char* kFilmFragment = R"GLSL(
+uniform sampler2D u_depth;  // the scene's
+uniform mat4  u_invProj;
+uniform vec2  u_texel;
+uniform float u_metre;
+uniform vec3  u_sun;        // world, toward it
+uniform vec3  u_sky;        // the sky's light
+uniform vec3  u_sunLight;
+uniform vec3  u_mud;        // the dirt on it, lit
+uniform float u_muddy;      // how much of that
+in vec3  v_pos;
+in vec3  v_normal;
+in vec4  v_data;
+in float v_z;
+out vec4 o_color;
+
+float Hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float Noise(vec2 p)
+{
+    vec2 i = floor(p), f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(Hash(i), Hash(i + vec2(1.0, 0.0)), f.x), mix(Hash(i + vec2(0.0, 1.0)), Hash(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+
+void main()
+{
+    vec3 n = normalize(v_normal), eye = normalize(-v_pos);
+    if (dot(n, eye) < 0.0)
+        n = -n;
+    float slant = pow(1.0 - clamp(dot(n, eye), 0.0, 1.0), 3.0);
+    vec2 at = vec2(v_data.x, v_data.y);
+    float edge = max(smoothstep(0.86, 1.0, abs(at.y)), max(smoothstep(0.96, 1.0, at.x), 1.0 - smoothstep(0.0, 0.04, at.x)));
+    float a = 0.14 + 0.5 * slant + 0.3 * edge;
+    vec3 c = u_sky * (0.75 + 0.5 * max(n.y, 0.0));
+    vec2 q = vec2(at.x * 9.0, at.y * 1.5) + v_data.w * 31.0;
+    float spots = smoothstep(0.60, 0.68, Noise(q * 1.3) * 0.65 + Noise(q * 4.1) * 0.35) * u_muddy;
+    c = mix(c, u_mud, spots);
+    a = mix(a, 0.85, spots);
+    // (The sun in it: flat plastic, a hard glint that comes and goes as it flutters.)
+    float glint = pow(max(dot(reflect(-u_sun, n), eye), 0.0), 40.0) * (1.0 - spots);
+    a *= v_data.z * smoothstep(0.04 * u_metre, 0.12 * u_metre, v_z);
+    glint *= v_data.z;
+    float d = texture(u_depth, gl_FragCoord.xy * u_texel).r;
+    if (d < 0.999999) {
+        float z = d * 2.0 - 1.0;
+        float sceneZ = -(u_invProj[2][2] * z + u_invProj[3][2]) / (u_invProj[2][3] * z + u_invProj[3][3]);
+        float seen = clamp((sceneZ - v_z) / (0.01 * u_metre) + 1.5, 0.0, 1.0);
+        a *= seen;
+        glint *= seen;
+    }
+    o_color = vec4(c * a + u_sunLight * glint, min(a + glint * 0.5, 1.0));  // premultiplied
+}
+)GLSL";
+
+// Dirt on the goggles (Config::goggleDirt): a pass over the finished HDR image, as the screen drops are: the dirt
+// is on the lens, not out in the scene. Spots of three sizes, each in a cell of its own with a number that says
+// when it lands: they come one by one as u_level goes up, and stay. Ragged, a little out of focus (right in front
+// of the eye), the biggest with smaller ones round them; a thin dusty haze between. Smaller and fewer in the
+// middle of the picture, where you look. A tear-off: all of it slides off to the left with the film.
+constexpr const char* kLensDirt = R"GLSL(
+uniform sampler2D u_src;
+uniform float u_level;    // 0..1: how far it has built up
+uniform float u_amount;   // 0..1: how much there is then
+uniform float u_aspect;   // width / height
+uniform float u_seed;     // which spots (another after each tear-off)
+uniform float u_slide;    // 0..1: the film on its way off
+uniform vec3  u_mud;      // the dirt, lit
+
+uint Hash(uint x)
+{
+    x ^= x >> 16; x *= 0x7feb352du;
+    x ^= x >> 15; x *= 0x846ca68bu;
+    x ^= x >> 16;
+    return x;
+}
+float R(vec2 cell, float k)
+{
+    ivec2 c = ivec2(cell);
+    return float(Hash(uint(c.x + 512) * 73856093u ^ uint(c.y + 512) * 19349663u ^ uint(int(k) + 64 * int(u_seed)) * 83492791u) & 0xffffffu) / 16777216.0;
+}
+float Noise(vec2 p, float k)
+{
+    vec2 i = floor(p), f = p - i;
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(R(i, k), R(i + vec2(1.0, 0.0), k), f.x), mix(R(i + vec2(0.0, 1.0), k), R(i + vec2(1.0, 1.0), k), f.x), f.y);
+}
+
+// The spots of one size at q: how much of the light they stop.
+float Spots(vec2 q, float size, float least, float most, float share, float soft, float k)
+{
+    float thick = 0.0;
+    vec2 home = floor(q / size);
+    for (int y = -1; y <= 1; ++y)
+        for (int x = -1; x <= 1; ++x) {
+            vec2 cell = home + vec2(float(x), float(y));
+            vec2 middle = (cell + 0.15 + 0.7 * vec2(R(cell, k + 1.0), R(cell, k + 2.0))) * size;
+            float away = length((middle - vec2(0.5 * u_aspect, 0.5)) * vec2(0.75, 1.0));
+            float outer = smoothstep(0.08, 0.42, away);
+            float landed = share * u_level * mix(0.45, 1.0, outer) - R(cell, k);
+            if (landed <= 0.0)
+                continue;
+            float big = R(cell, k + 3.0);
+            float radius = mix(least, most, big * big) * mix(0.6, 1.0, outer) * mix(0.7, 1.0, u_amount) * min(0.6 + landed * 40.0, 1.0);
+            vec2 d = (q - middle) / radius;
+            float turn = 6.2831853 * R(cell, k + 4.0);
+            d = mat2(cos(turn), sin(turn), -sin(turn), cos(turn)) * d;
+            d.x *= 1.0 + 0.7 * R(cell, k + 5.0);
+            float l = length(d);
+            if (l > 1.7)
+                continue;
+            vec2 way = l > 1e-4 ? d / l : vec2(1.0, 0.0);
+            float ragged = 0.62 + 0.5 * Noise(way * 1.6 + cell * 3.7, k + 6.0) + 0.22 * Noise(way * 4.3 + cell * 1.9, k + 7.0);
+            float a = 1.0 - smoothstep(ragged - soft, ragged + soft, l);
+            a *= 0.78 + 0.35 * Noise(d * 2.2 + cell, k + 8.0);
+            thick = 1.0 - (1.0 - thick) * (1.0 - clamp(a, 0.0, 1.0));
+        }
+    return thick;
+}
+
+void main()
+{
+    vec3 scene = textureLod(u_src, v_uv, 0.0).rgb;
+    vec2 q = vec2(v_uv.x * u_aspect, v_uv.y);
+    q.x += u_slide * u_aspect * 1.15;  // (all of it off to the left)
+    q.y += u_slide * 0.06;
+    float a = 0.0;
+    float end = 1.0 - smoothstep(u_aspect - 0.02, u_aspect, q.x);  // (the film's own right end, sliding by)
+    if (u_slide <= 0.0)
+        end = 1.0;
+    if (end > 0.0) {
+        float share = mix(0.35, 1.0, u_amount);
+        a = Spots(q, 0.30, 0.022, 0.115, 0.85 * share, 0.22, 0.0);
+        a = 1.0 - (1.0 - a) * (1.0 - Spots(q + 5.3, 0.11, 0.007, 0.032, 0.75 * share, 0.28, 16.0));
+        a = 1.0 - (1.0 - a) * (1.0 - Spots(q + 9.1, 0.045, 0.002, 0.0085, 0.70 * share, 0.40, 32.0));
+        a *= 0.94;
+        // (Dust between them, smeared and patchy: thin over the middle, caked toward the edges.)
+        float rim = smoothstep(0.30, 0.75, length((v_uv - 0.5) * vec2(1.1, 1.0)));
+        float patches = Noise(q * 2.6, 50.0) * 0.6 + Noise(q * vec2(6.0, 8.5), 51.0) * 0.4;
+        float haze = u_level * u_amount * (0.05 + 0.16 * patches + rim * (0.12 + 0.75 * smoothstep(0.35, 0.8, patches)));
+        a = (1.0 - (1.0 - a) * (1.0 - haze)) * end;
+    }
+    // (Thicker dirt darker, and a little of it lighter: clay and dust.)
+    vec3 mud = u_mud * mix(1.25, 0.75, a) * (0.85 + 0.3 * Noise(q * 26.0, 52.0));
+    o_color = vec4(mix(scene, mud, clamp(a, 0.0, 1.0)), 1.0);
+}
+)GLSL";
+
 }  // namespace shaders
 }  // namespace postfx
 }  // namespace mxcam

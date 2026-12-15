@@ -203,11 +203,12 @@ bool Superman(const Bones& b, const Skeleton& s, const Seat& seat, double amount
     head = HeadMove{};
     std::copy(b.position, b.position + b.count * 3, position);
     std::copy(b.rotation, b.rotation + b.count * 9, rotation);
-    if (amount <= 0.0)
-        return true;
     const Rest rest = RestOf(b, s);
     if (rest.arm < 1e-4)
         return false;
+    Put(Carried(b, s.torso, rest.neck + V3{ 0, 1, 0 } * (kHeadOverNeck * rest.arm)), head.middle);
+    if (amount <= 0.0)
+        return true;
     const V3 forward = Get(seat.forward), up = Get(seat.up), across = Get(seat.across), pegs = Get(seat.pegs);
     const double arm = rest.arm, fore = kPalmPastElbow * arm, full = arm + fore;
     // The hands go from the bars to the seat one after the other, the body leaves the bike with them; the legs trail
@@ -437,6 +438,361 @@ double Step(Timing& t, double dt, bool held, double airLeft)
             t.home = t.seconds = 0;
     }
     return t.amount;
+}
+
+// ---- The goggles' tear-off -------------------------------------------------------------------------
+
+// On the helmets the game's made for (measured on one with its tear-offs modelled; feet): the tab at the goggles' left
+// end, where a fist that has hold of it is, the lens's middle and how it curves back.
+constexpr V3 kTab{ -0.62, 0.25, -0.47 };
+constexpr V3 kLens{ 0.0, 0.30, -0.56 };
+constexpr double kLensCurve = 2.2, kLensLeft = -0.46, kLensRight = 0.27;
+// In first person, off the eye: further in front and in, or the hand would be out of sight to the side.
+constexpr V3 kTabSeen{ -0.42, -0.10, -0.72 };
+constexpr V3 kLensSeen{ 0.0, -0.02, -0.62 };
+constexpr double kFilmWide = 0.27;
+// Where the elbow points with the hand up there (out, down and a little back), and the wrist's turn round the forearm
+// at the tab and on the flick (radians): chosen by eye on the rider's own mesh.
+constexpr double kElbowOut = -1.0, kElbowUp = -0.8, kElbowBack = 0.6, kWristTab = -1.0, kWristFlick = 0.4;
+constexpr double kRestArm = 0.9;  // the stock rider's shoulder to elbow (feet): the measures above go by it
+
+V3 OnHead(const HeadPose& h, V3 x, double unit)
+{
+    x = x * unit;
+    return { h.r[0] * x.x + h.r[1] * x.y + h.r[2] * x.z + h.at[0], h.r[3] * x.x + h.r[4] * x.y + h.r[5] * x.z + h.at[1],
+             h.r[6] * x.x + h.r[7] * x.y + h.r[8] * x.z + h.at[2] };
+}
+V3 HeadWay(const HeadPose& h, V3 x) { HeadPose turn = h; turn.at[0] = turn.at[1] = turn.at[2] = 0; return OnHead(turn, x, 1.0); }
+
+// From a (going va) to b (going vb) in the time between, evenly: no jolt at either end.
+V3 Glide(V3 a, V3 va, V3 b, V3 vb, double from, double to, double t)
+{
+    const double T = to - from, s = Clamp01((t - from) / T), s3 = s * s * s, s4 = s3 * s, s5 = s4 * s;
+    const double end = 10 * s3 - 15 * s4 + 6 * s5;
+    return a * (1.0 - end) + b * end + va * (T * (s - 6 * s3 + 8 * s4 - 3 * s5)) + vb * (T * (-4 * s3 + 7 * s4 - 3 * s5));
+}
+
+bool GuessHead(const Bones& b, const Skeleton& s, const Seat& seat, HeadPose& out)
+{
+    const Rest rest = RestOf(b, s);
+    if (rest.arm < 1e-4)
+        return false;
+    // (A dump's helmet: its own middle over the shoulders', looking ahead and a little down.)
+    const V3 neck = (At(b.position, s.shoulder[0]) + At(b.position, s.shoulder[1])) * 0.5 + Get(seat.up) * (0.12 * rest.arm);
+    const M3 r = Turn(Get(seat.across), -8.0 * kPi / 180.0) * M3{ Get(seat.across), Get(seat.up), Get(seat.forward) * -1.0 };
+    const double rows[9] = { r.x.x, r.y.x, r.z.x, r.x.y, r.y.y, r.z.y, r.x.z, r.y.z, r.z.z };
+    std::copy(rows, rows + 9, out.r);
+    Put(neck, out.at);
+    return true;
+}
+
+bool StepTear(Tear& t, double dt, bool held, bool can)
+{
+    dt = std::min(0.1, std::max(0.0, dt));
+    if (t.time >= 0) {
+        t.time += dt;
+        t.share = std::max(0.0, std::min(1.0, t.share + (can ? 0.0 : -dt / 0.15)));
+        if (t.time >= kTearSeconds || t.share <= 0.0) {
+            t.time = -1;
+            t.share = 1;
+        }
+    }
+    if (!held)
+        t.spent = false;
+    else if (!t.spent && t.time < 0 && can) {
+        t.spent = true;
+        t.time = 0;
+        t.share = 1;
+    }
+    return t.time >= 0;
+}
+
+bool TearOff(const Bones& b, const Skeleton& s, const Seat& seat, const HeadPose& headWas, bool firstPerson, const Tear& tear,
+             float* position, float* rotation, HeadMove& move, double hand[3])
+{
+    const Rest rest = RestOf(b, s);
+    if (rest.arm < 1e-4 || tear.time < 0)
+        return false;
+    const double arm = rest.arm, fore = kPalmPastElbow * arm, unit = arm / kRestArm, t = tear.time;
+    const V3 up = Get(seat.up), across = Get(seat.across), forward = Get(seat.forward);
+
+    // ---- The body (third person; with the left arm alone moving, the rest of the rider stood there like a post - the
+    // user: "more steeze ... less stiff"). It comes up off the bars as the hand goes up, the weight over on the right
+    // arm; opens up to the left with the pull, the hips going the other way and the left knee out; and settles back
+    // down a little past where it was and up again, after the hand's home. Every part on a time of its own: together
+    // they looked like one stiff piece. The right hand stays on its grip and the boots on their pegs.
+    const V3 torsoT = At(b.position, s.torso);
+    M3 turned;             // the torso's turn, about its hips
+    V3 hips = torsoT;
+    HeadPose head = headWas;
+    const auto Rise = [&](double from, double full, double leave, double gone) { return Smooth((t - from) / (full - from)) * (1.0 - Smooth((t - leave) / (gone - leave))); };
+    if (!firstPerson) {
+        const double k = kPi / 180.0 * tear.share;
+        // (Sat down the hips stay in the seat: hardly any sway or dip.)
+        const double stood = 0.25 + 0.75 * Smooth((Dot(torsoT - Get(seat.pegs), up) / arm - 2.1) / 0.45);
+        const double open = -5.0 * Rise(0.04, 0.36, 0.46, 0.64) + 19.0 * Rise(0.50, 0.78, 0.84, 1.28) - 4.0 * Swell(t, 1.06, kTearSeconds);
+        const double over = 5.0 * Rise(0.02, 0.40, 0.70, 1.16) + 5.0 * Rise(0.52, 0.74, 0.86, 1.22) - 3.0 * Swell(t, 1.02, 1.58);
+        const double rise = 8.0 * Rise(0.00, 0.38, 0.80, 1.24) + 4.0 * Swell(t, 0.50, 0.96) - 5.0 * Swell(t, 1.00, 1.60);
+        turned = Turn(up, open * k) * Turn(forward, over * k) * Turn(across, rise * k);
+        hips = hips + (across * (0.14 * Rise(0.08, 0.50, 0.80, 1.30) + 0.10 * Swell(t, 0.50, 1.00) - 0.04 * Swell(t, 1.10, kTearSeconds)) +
+                       up * (0.05 * Rise(0.02, 0.36, 0.66, 1.00) - 0.20 * Swell(t, 0.86, 1.50)) -
+                       forward * (0.10 * Rise(0.10, 0.46, 0.84, 1.36))) * (stood * arm * tear.share);
+        // As far as the right arm and the legs reach: eased off from a tenth before they're straight.
+        const struct { int joint; V3 end; double longest; } held[3] = {
+            { s.shoulder[1], Carried(b, s.elbow[1], rest.palm[1]), arm + fore },
+            { s.hip[0], Carried(b, s.knee[0], rest.sole[0]), Length(At(b.centre, s.knee[0]) - At(b.centre, s.hip[0])) + kSoleUnderKnee * arm },
+            { s.hip[1], Carried(b, s.knee[1], rest.sole[1]), Length(At(b.centre, s.knee[1]) - At(b.centre, s.hip[1])) + kSoleUnderKnee * arm },
+        };
+        // (A limb that's all but straight bends a little first, or the body stopped dead at the end of its reach.)
+        const double soft = 0.06 * Rise(0.0, 0.34, 1.0, kTearSeconds) * tear.share;
+        for (int pass = 0; pass < 8; ++pass)
+            for (const auto& h : held) {
+                const V3 joint = At(b.position, h.joint), line = h.end - (turned * (joint - torsoT) + hips);
+                // (No further than the game has it already, if that's nearly straight.)
+                const double was = Length(h.end - joint), most = std::min(0.9995 * h.longest, std::max(0.985 * h.longest, was + 0.01 * h.longest));
+                const double give = std::max({ 1e-6, most - std::max(0.92 * h.longest, was), soft * h.longest }), past = std::max(0.0, Length(line) - (most - give));
+                hips = hips + Unit(line) * (past < 2.0 * give ? past * past / (4.0 * give) : past - give);
+            }
+
+        // The head: down and round to the hand as it comes, tugged as the film goes, then a look after it as it
+        // flies, and a nod as the body settles.
+        const double meet = Rise(0.08, 0.42, 0.62, 0.90), tug = Swell(t, kTearPull - 0.01, kTearPull + 0.26), look = Rise(0.58, 0.82, 0.94, 1.26);
+        const double nod = Swell(t, 1.06, kTearSeconds);
+        const M3 turn = Turn(HeadWay(headWas, { 0, 1, 0 }), (10.0 * meet + 4.0 * tug + 17.0 * look - 2.0 * nod) * k) *
+                        Turn(HeadWay(headWas, { 1, 0, 0 }), (-8.0 * meet + 3.0 * tug - 3.0 * look - 7.0 * nod) * k) *
+                        Turn(HeadWay(headWas, { 0, 0, 1 }), (6.0 * meet - 3.0 * tug + 4.0 * look) * k) * Part(turned, 0.3);
+        const M3 now = turn * M3{ { headWas.r[0], headWas.r[3], headWas.r[6] }, { headWas.r[1], headWas.r[4], headWas.r[7] }, { headWas.r[2], headWas.r[5], headWas.r[8] } };
+        const double rows[9] = { now.x.x, now.y.x, now.z.x, now.x.y, now.y.y, now.z.y, now.x.z, now.y.z, now.z.z };
+        std::copy(rows, rows + 9, head.r);
+        Put(turned * (Get(headWas.at) - torsoT) + hips, head.at);
+        const double moved[9] = { turn.x.x, turn.y.x, turn.z.x, turn.x.y, turn.y.y, turn.z.y, turn.x.z, turn.y.z, turn.z.z };
+        std::copy(moved, moved + 9, move.r);
+        std::copy(headWas.at, headWas.at + 3, move.from);
+        std::copy(head.at, head.at + 3, move.to);
+    }
+    const auto Store = [&](int bone, const M3& r, V3 at) {
+        position[bone * 3] = static_cast<float>(at.x);
+        position[bone * 3 + 1] = static_cast<float>(at.y);
+        position[bone * 3 + 2] = static_cast<float>(at.z);
+        const M3 m = b.transposed ? Transpose(r) : r;
+        const V3 columns[3] = { m.x, m.y, m.z };
+        for (int c = 0; c < 3; ++c) {
+            rotation[bone * 9 + c * 3] = static_cast<float>(columns[c].x);
+            rotation[bone * 9 + c * 3 + 1] = static_cast<float>(columns[c].y);
+            rotation[bone * 9 + c * 3 + 2] = static_cast<float>(columns[c].z);
+        }
+    };
+    const auto Joint = [&](int bone) { return turned * (At(b.position, bone) - torsoT) + hips; };
+    // A limb whose end stays where the game has it: its root gone with the torso, the knee or elbow where its two
+    // lengths leave it, swung round the line between them by this much.
+    const auto Planted = [&](int top, int low, V3 endRest, double swing) {
+        const V3 rootWas = At(b.position, top), midWas = At(b.position, low), end = Carried(b, low, endRest), root = Joint(top);
+        const double one = Length(midWas - rootWas), two = Length(end - midWas);
+        const V3 line = end - root, along = Unit(line), wasAlong = Unit(end - rootWas);
+        const double d = std::min(0.99995 * (one + two), std::max(1.01 * std::fabs(one - two), Length(line)));
+        const double a = (d * d + one * one - two * two) / (2.0 * d), h = std::sqrt(std::max(0.0, one * one - a * a));
+        const V3 wasBend = Unit((midWas - rootWas) - wasAlong * Dot(midWas - rootWas, wasAlong), forward);
+        const V3 mid = root + along * a + Turn(along, swing) * (TurnTo(wasAlong, along) * wasBend) * h;
+        Store(top, TurnTo(midWas - rootWas, mid - root) * RotationOf(b, top), root);
+        Store(low, TurnTo(end - midWas, end - mid) * RotationOf(b, low), mid);
+    };
+    if (!firstPerson) {
+        const double k = kPi / 180.0 * tear.share;
+        Store(s.torso, turned * RotationOf(b, s.torso), hips);
+        Planted(s.shoulder[1], s.elbow[1], rest.palm[1], -9.0 * k * Rise(0.10, 0.60, 0.84, 1.40));
+        Planted(s.hip[0], s.knee[0], rest.sole[0], 13.0 * k * Rise(0.40, 0.76, 0.90, 1.46));   // (the left knee out with the pull)
+        Planted(s.hip[1], s.knee[1], rest.sole[1], -5.0 * k * Swell(t, 0.80, kTearSeconds));  // (the right after it, as it settles)
+    }
+
+    // ---- The left hand: up to the tab, a moment to get hold of it, a pull out to the side that carries on round and
+    // back as the film's flicked away, and down to the bar.
+    const int upper = s.shoulder[0], lower = s.elbow[0];
+    const V3 shoulderWas = At(b.position, upper), elbowWas = At(b.position, lower), palmWas = Carried(b, lower, rest.palm[0]);
+    const V3 tab = OnHead(head, firstPerson ? kTabSeen : kTab, unit);
+    const auto Way = [&](double right, double high, double back) { return HeadWay(headWas, { right, high, back }) * unit; };
+    const V3 pulled = tab + Way(-0.72, -0.10, -0.16), flicked = tab + Way(-0.98, -0.50, 0.12);
+    const V3 pulling = Way(-4.6, -1.2, 0.4), flicking = Way(-0.4, -2.6, 0.5);
+    const double flickEnd = 0.86;
+    V3 palm = t < kTearGrab ? Glide(palmWas, {}, tab, {}, 0.0, kTearGrab, t) + Way(-0.22, 0.0, -0.10) * Swell(t, 0.0, kTearGrab)
+            : t < kTearPull ? tab
+            : t < kTearLetGo ? Glide(tab, {}, pulled, pulling, kTearPull, kTearLetGo, t)
+            : t < flickEnd ? Glide(pulled, pulling, flicked, flicking, kTearLetGo, flickEnd, t)
+                           : Glide(flicked, flicking, palmWas, {}, flickEnd, kTearBack, t);
+    palm = Mix(palmWas, palm, tear.share);
+    const double off = Smooth(t / (0.9 * kTearGrab)) * (1.0 - Smooth((t - flickEnd) / (kTearBack - flickEnd))) * tear.share;
+
+    // ---- The arm after it: the shoulder a little up, the elbow out to the side and under the hand.
+    const V3 shoulder = Joint(upper) + (up * 0.09 - across * 0.03) * (arm * off);
+    const double full = arm + fore;
+    V3 line = palm - shoulder;
+    const double was = Length(palmWas - shoulderWas), most = std::max(0.97 * full, std::min(was, 1.1 * full));
+    if (Length(line) > most) {
+        line = line * (most / Length(line));
+        palm = shoulder + line;
+    }
+    const V3 along = Unit(line);
+    const double d = std::min(Length(line), 0.9995 * full);
+    const double a = (d * d + arm * arm - fore * fore) / (2.0 * d), h = std::sqrt(std::max(0.0, arm * arm - a * a));
+    // (Which way the elbow points, round the line from the shoulder to the hand: from the game's own way, that
+    // swung along with the line, over to out and down.)
+    const V3 alongWas = Unit(palmWas - shoulderWas), low = Unit(across * kElbowOut + up * kElbowUp - forward * kElbowBack);
+    const V3 bendWas = Unit((elbowWas - shoulderWas) - alongWas * Dot(elbowWas - shoulderWas, alongWas), low);
+    const V3 bendNow = TurnTo(alongWas, along) * bendWas, bendLow = Unit(low - along * Dot(low, along), bendNow);
+    const double swing = std::atan2(Dot(Cross(bendNow, bendLow), along), Dot(bendNow, bendLow));
+    const V3 bend = Turn(along, swing * off) * bendNow;
+    const V3 elbow = shoulder + along * a + bend * h;
+    const M3 upperR = RotationOf(b, upper), lowerR = RotationOf(b, lower);
+    const V3 forearm = Unit(palm - elbow);
+    // (Each turned with the elbow's hinge, not the shortest way from how the game has it: the arm folds so far up
+    // that the shortest way is nearly half a turn, and it snapped over from one side to the other.)
+    const auto Hinged = [](V3 bone, V3 hinge) { const V3 x = Unit(bone), z = Unit(hinge - x * Dot(hinge, x)); return M3{ x, Cross(z, x), z }; };
+    const V3 hingeWas = Cross(elbowWas - shoulderWas, palmWas - elbowWas), hinge = Cross(elbow - shoulder, palm - elbow);
+    const M3 raised = Hinged(elbow - shoulder, hinge) * Transpose(Hinged(elbowWas - shoulderWas, hingeWas)) * upperR;
+    const M3 reached = Hinged(palm - elbow, hinge) * Transpose(Hinged(palmWas - elbowWas, hingeWas)) * lowerR;
+    // (The wrist: the palm in to the goggles, turned over on the flick. Round the forearm, from how the arm's fold has it.)
+    const double roll = kWristTab + (kWristFlick - kWristTab) * Smooth((t - kTearPull) / 0.28);
+    Store(upper, raised, shoulder);
+    Store(lower, Turn(forearm, roll * off) * reached, elbow);
+    Put(palm + forearm * (0.10 * unit) + HeadWay(headWas, { 0.10, 0.0, 0.0 }) * unit, hand);  // (its fingers' end)
+    return true;
+}
+
+HeadPose Moved(const HeadPose& head, const HeadMove& move)
+{
+    HeadPose out;
+    for (int r = 0; r < 3; ++r) {
+        out.at[r] = move.to[r];
+        for (int c = 0; c < 3; ++c) {
+            out.at[r] += move.r[r * 3 + c] * (head.at[c] - move.from[c]);
+            out.r[r * 3 + c] = 0;
+            for (int k = 0; k < 3; ++k)
+                out.r[r * 3 + c] += move.r[r * 3 + k] * head.r[k * 3 + c];
+        }
+    }
+    return out;
+}
+
+void StartFilm(Film& f, const HeadPose& head, bool firstPerson, double unit, const double hand[3], const double velocity[3], double seed)
+{
+    f = Film{};
+    const V3 lens = firstPerson ? kLensSeen : kLens;
+    V3 last = Get(hand);
+    double length = 0;
+    for (int i = 0; i < Film::kPoints; ++i) {
+        const double x = kLensLeft + (kLensRight - kLensLeft) * i / (Film::kPoints - 1);
+        const V3 p = i == 0 ? Get(hand) : OnHead(head, { lens.x + x, lens.y, lens.z + kLensCurve * std::min(x * x, 0.1) }, unit);
+        Put(p, f.at[i]);
+        std::copy(velocity, velocity + 3, f.velocity[i]);
+        length += Length(p - last);
+        last = p;
+    }
+    f.step = 0.85 * length / (Film::kPoints - 1);
+    Put(HeadWay(head, { 0, 1, 0 }), f.wide);
+    std::copy(hand, hand + 3, f.hand);
+    Put(HeadWay(head, { -7.0, 1.5, 0.0 }) * unit, f.flick);
+    f.seed = seed;
+    f.live = true;
+}
+
+void StepFilm(Film& f, double dt, const double* hand, double u, double ground)
+{
+    if (!f.live)
+        return;
+    dt = std::min(0.1, std::max(0.0, dt));
+    if (!hand) {
+        if (f.age < 0)  // (let go this moment: flicked away from the bike, or it flew through the rider's back)
+            for (auto& v : f.velocity)
+                for (int c = 0; c < 3; ++c)
+                    v[c] += f.flick[c];
+        f.age = std::max(0.0, f.age) + dt;
+        if (f.age > kFilmSeconds) {
+            f.live = false;
+            return;
+        }
+    }
+    if (dt <= 0.0)
+        return;
+    constexpr int n = Film::kPoints;
+    const int steps = std::max(1, static_cast<int>(std::ceil(dt * 400.0)));
+    const double h = dt / steps;
+    const V3 from = Get(f.hand), to = hand ? Get(hand) : from;
+    V3 p[n], v[n], was[n];
+    for (int i = 0; i < n; ++i) {
+        p[i] = Get(f.at[i]);
+        v[i] = Get(f.velocity[i]);
+    }
+    for (int k = 0; k < steps; ++k) {
+        const double at = std::max(0.0, f.age) - dt + (k + 1) * h;
+        for (int i = 0; i < n; ++i) {
+            was[i] = p[i];
+            // Light, and wide: the air all but stops it, and it flutters as it's held up.
+            const V3 way = Unit(i + 1 < n ? p[i + 1] - p[i] : p[i] - p[i - 1]), flat = Unit(Cross(way, Get(f.wide)), { 0, 0, 1 });
+            const double speed = Length(v[i]) / u;
+            const double shake = std::sin(31.0 * at + 0.9 * i + 6.28 * f.seed) + 0.6 * std::sin(47.0 * at - 1.3 * i + 11.0 * f.seed);
+            v[i] = (v[i] - V3{ 0, 1, 0 } * (9.81 * u * h)) * std::exp(-h / 0.17) + flat * (shake * u * h * (6.0 + 5.0 * std::min(speed, 14.0)));
+            p[i] = p[i] + v[i] * h;
+        }
+        const V3 held = Mix(from, to, static_cast<double>(k + 1) / steps);
+        for (int pass = 0; pass < 6; ++pass) {
+            if (hand)
+                p[0] = held;
+            for (int i = 0; i + 1 < n; ++i) {  // (as long as it is, and no sharp folds)
+                const auto Keep = [&](int x, int y, double length, bool least) {
+                    const V3 between = p[y] - p[x];
+                    const double now = Length(between);
+                    if (now < 1e-9 || (least && now >= length))
+                        return;
+                    const V3 give = between * ((now - length) / now);
+                    if (hand && x == 0) {
+                        p[y] = p[y] - give;
+                    } else {
+                        p[x] = p[x] + give * 0.5;
+                        p[y] = p[y] - give * 0.5;
+                    }
+                };
+                Keep(i, i + 1, f.step, false);
+                if (i + 2 < n)
+                    Keep(i, i + 2, 1.7 * f.step, true);
+            }
+        }
+        for (int i = 0; i < n; ++i) {
+            const bool low = !hand && p[i].y < ground + 0.015 * u;
+            if (low)
+                p[i].y = ground + 0.015 * u;
+            v[i] = low ? V3{} : (p[i] - was[i]) * (1.0 / h);
+        }
+    }
+    bool lies = !hand;
+    for (int i = 0; i < n; ++i) {
+        lies = lies && p[i].y < ground + 0.06 * u;
+        Put(p[i], f.at[i]);
+        Put(v[i], f.velocity[i]);
+    }
+    f.down = lies ? f.down + dt : 0.0;
+    // Turning over as it goes (not once it lies there).
+    const V3 way = Unit(p[1] - p[0]);
+    V3 wide = Get(f.wide);
+    if (!hand && !lies)
+        wide = Turn(way, (2.5 + 4.0 * f.seed) * dt) * wide;
+    else if (lies)
+        wide = Mix(wide, Cross(way, { 0, 1, 0 }), std::min(1.0, 8.0 * dt));
+    Put(Unit(wide - way * Dot(wide, way), Unit(Cross(way, { 0.3, 1, 0.2 }))), f.wide);
+    Put(to, f.hand);
+}
+
+void FilmEdges(const Film& f, double half[Film::kPoints][3])
+{
+    constexpr int n = Film::kPoints;
+    const double size = 0.5 * kFilmWide / ((kLensRight - kLensLeft) * 1.12) * f.step * (n - 1) / 0.85;
+    V3 wide = Get(f.wide);
+    for (int i = 0; i < n; ++i) {
+        const V3 way = Unit(Get(f.at[std::min(i + 1, n - 1)]) - Get(f.at[std::max(i - 1, 0)]));
+        const V3 square = wide - way * Dot(wide, way);
+        if (Length(square) > 0.05)
+            wide = Unit(square);
+        wide = Turn(way, 0.07 * std::sin(5.0 * std::max(0.0, f.age) + 6.28 * f.seed)) * wide;
+        Put(wide * size, half[i]);
+    }
 }
 
 }  // namespace tricks
