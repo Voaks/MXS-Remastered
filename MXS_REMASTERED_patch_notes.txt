@@ -1,3 +1,39 @@
+# v1.8 | 2026-12-13
+MXS Remastered v1.8 OUT NOW - Experimental tab, replay controls, hill tilt, big FPS fix on forest tracks, and more
+
+## What's new?
+- **Experimental tab:** New graphics and rider features that are still being worked on. Everything in it starts off
+- **Replay controls:** Control bar for replays with a timeline you can scrub, play/pause, slow motion and fast forward, rewind, free cam with keyframes, FOV, and a green screen that leaves only the bikes and riders (in "Replay" tab, keys in "Keybinds" tab)
+- **Relative standings:** Standings can now show the riders around you instead of the top 10 (Off, Default or Relative)
+- **Fantic** and **Stark** added to the standings with their logos, and TM, Beta, Sherco, Triumph and Ducati skins are now recognized by their model names
+- **Wind sound:** Helmet wind that gets louder the faster you go (in "Sounds" tab)
+- **Setups:** New "Edit" button opens a setup file so you can change it by hand
+
+## Experimental
+- **Realistic dirt**, **Dirt depth** and **Loose dirt on slopes:** Extra detail and depth in the ground
+- **Tread prints in ruts:** Tire tread marks pressed into the ruts
+- **Rider & bike detail**, **Realistic sun lighting**, **Helmet & plastic reflections** and **Sharper bikes at a distance**
+- **Jersey flow:** Your jersey moves in the wind the faster you go
+- **Untucked jersey:** Untucked from the start, or works loose over a time you set. Baggy or fitted
+- **Skin selector:** Pick a bike skin from your skins folder and put it on from the mod menu
+
+## Camera
+- "First Person" tab renamed to "Camera"
+- **Hill tilt:** Third person camera tilts up as you ride up steep hills so you can see up the slope
+- **Keep bike in view** can now move the camera back instead of turning your head (new "Keep it in view by" option)
+- First person view stays on your head through flips (but not whips)
+
+## Bug fixes
+- Fixed big FPS drop on forest tracks like Pine Lake (tree and object shadows are only partly redrawn each frame now)
+- Fixed bike dirt disappearing
+- Fixed dirt going on bots in third person
+- Fixed hard landings flashing the screen
+- Fixed GoPro helmet cam sitting crooked after switching mounts or pausing
+- Fixed flannel skins with the untucked jersey
+- Fixed GoPro cameras and 3rd person lock not working in practice replays
+- Standings title now says "Standings" in the relative view too
+- Brown dirt shade is darker
+
 # v1.7 | 2026-12-06
 MXS Remastered v1.7 OUT NOW - Standings, speedometer, autumn weather, racing flags, and more
 

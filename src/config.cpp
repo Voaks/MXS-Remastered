@@ -379,6 +379,7 @@ std::vector<TunableValue> Tunables(const Config& c)
         { L"Graphics",  L"JerseyUntuck",         static_cast<double>(c.jerseyUntuck) },
         { L"Graphics",  L"JerseyLooseMinutes",   c.jerseyLooseMinutes },
         { L"Graphics",  L"JerseyFit",            static_cast<double>(c.jerseyFit) },
+        { L"Graphics",  L"SupermanTrick",        c.supermanTrick ? 1.0 : 0.0 },
         { L"Graphics",  L"ShadowSoftness",       c.shadowSoftness },
         { L"Graphics",  L"Headlight",            c.headlight },
         { L"Graphics",  L"HeadlightBeamDeg",     c.headlightBeamDeg },
@@ -517,6 +518,7 @@ bool SaveConfig()
         { L"Replay",   L"AddKeyframeKey", g_config.replayAddKeyKey },
         { L"Replay",   L"PlayKeyframesKey", g_config.replayPlayKeysKey },
         { L"Replay",   L"GreenScreenKey", g_config.replayGreenKey },
+        { L"Look",     L"TrickKey",       g_config.trickKey },
     };
     for (const auto& k : keys) {
         wchar_t text[16];
@@ -528,6 +530,7 @@ bool SaveConfig()
         { L"LookLeftControl",  g_config.lookLeftControl },
         { L"LookRightControl", g_config.lookRightControl },
         { L"LookBackControl",  g_config.lookBackControl },
+        { L"TrickControl",     g_config.trickControl },
     };
     for (const auto& l : looks) {
         wchar_t text[32];
@@ -667,6 +670,7 @@ void CopyTunables(const Config& from, Config& to)
     to.modelSharpness       = from.modelSharpness;
     to.jerseyFlow           = from.jerseyFlow;
     to.jerseyUntuck         = from.jerseyUntuck;
+    to.supermanTrick        = from.supermanTrick;
     to.jerseyLooseMinutes   = from.jerseyLooseMinutes;
     to.jerseyFit            = from.jerseyFit;
     to.shadowMapSize        = from.shadowMapSize;
@@ -949,6 +953,7 @@ Config ParseConfig(const Config& base)
         { L"LookLeftControl",  &Config::lookLeftControl },
         { L"LookRightControl", &Config::lookRightControl },
         { L"LookBackControl",  &Config::lookBackControl },
+        { L"TrickControl",     &Config::trickControl },
     };
     for (const auto& l : looks) {
         char name[64] = "";
@@ -1036,6 +1041,7 @@ Config ParseConfig(const Config& base)
     c.replayAddKeyKey   = ReadInt(L"Replay", L"AddKeyframeKey", c.replayAddKeyKey);
     c.replayPlayKeysKey = ReadInt(L"Replay", L"PlayKeyframesKey", c.replayPlayKeysKey);
     c.replayGreenKey    = ReadInt(L"Replay", L"GreenScreenKey", c.replayGreenKey);
+    c.trickKey          = ReadInt(L"Look", L"TrickKey", c.trickKey);
     c.replayMount     = ReadInt(L"Replay", L"GoProMount", oldView >= 1 ? oldView - 1 : oldMount);
     c.replayDistance = ReadDouble(L"Replay", L"Distance", c.replayDistance);
     c.replayHeight   = ReadDouble(L"Replay", L"Height", c.replayHeight);
@@ -1081,6 +1087,7 @@ Config ParseConfig(const Config& base)
     c.modelSharpness   = Clamp(ReadDouble(L"Graphics", L"BikeSharpness", c.modelSharpness), 0.0, 1.0);
     c.jerseyFlow       = Clamp(ReadDouble(L"Graphics", L"JerseyFlow", c.jerseyFlow), 0.0, 1.0);
     c.jerseyUntuck     = Clamp(ReadInt(L"Graphics", L"JerseyUntuck", c.jerseyUntuck), 0, 2);
+    c.supermanTrick    = ReadInt(L"Graphics", L"SupermanTrick", c.supermanTrick) != 0;
     c.jerseyLooseMinutes = Clamp(ReadDouble(L"Graphics", L"JerseyLooseMinutes", c.jerseyLooseMinutes), 1.0, 30.0);
     c.jerseyFit        = Clamp(ReadInt(L"Graphics", L"JerseyFit", c.jerseyFit), 0, 1);
     c.shadowMap        = ReadInt(L"Graphics", L"ShadowMap", c.shadowMap) != 0;

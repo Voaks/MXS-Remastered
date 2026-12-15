@@ -4888,6 +4888,18 @@ void UpdateBikeFall()
         return;
     }
     const Vec3 here{ pose.worldPosition[0], pose.worldPosition[1], pose.worldPosition[2] };
+    // (Not followed any more: the first person mod stands down in 3rd person and the pose stays as it last was -
+    // "tracked", its fall 0 g for good, so your bike was on the ground through every jump. Not a bit of it
+    // changed for a tenth of a second: as not tracked, and the wheels' and your rider's own falls are gone by.)
+    static double changedAt = -1e9;
+    if (here.x != g_bikeLast.x || here.y != g_bikeLast.y || here.z != g_bikeLast.z)
+        changedAt = g_markTime;
+    if (g_markTime - changedAt > 0.1) {
+        g_bikeAirFit.Reset();
+        g_bikeHave = false;
+        g_bikeFallG = 0;
+        return;
+    }
     if (g_bikeHave && std::fabs(Dot(here, WorldUp()) -
                         Dot(g_bikeLast, WorldUp())) > kAirTeleportMetres * g_unitsPerMetre)
         g_bikeAirFit.Reset();  // a cut or a respawn: don't fit the jump between the two places
@@ -9936,6 +9948,13 @@ bool ShadowCacheOn()
 
 bool ShadowCacheLiveEarly() { return g_cache.liveEarly; }
 
+void ShadowCacheCamera(double at[3])
+{
+    at[0] = g_cache.ox;
+    at[1] = g_cache.oy;
+    at[2] = g_cache.oz;
+}
+
 static ShadowSaved g_cacheSaved;
 static GLint g_cacheScissor[4] = {};
 
@@ -11060,7 +11079,7 @@ void FrameEnd(bool apply)
     g_seeRedrawn = g_seeCalls = g_seeFlushes = 0;
     g_seeRedrawMs = 0;
     // The dab indicator's rider, when the effects didn't look for it this frame (shaders off).
-    if ((cfg.dabIndicator || cfg.brakeSqueal > 0.0 || cfg.windSound > 0.0 || cfg.controllerLook || cfg.enabled || cfg.hillTilt > 0.0) &&
+    if ((cfg.dabIndicator || cfg.brakeSqueal > 0.0 || cfg.windSound > 0.0 || cfg.controllerLook || cfg.enabled || cfg.hillTilt > 0.0 || cfg.supermanTrick) &&
         g_frame.haveView &&
         !g_riderThisFrame &&
         LoadGL()) {

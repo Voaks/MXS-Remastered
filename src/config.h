@@ -74,6 +74,10 @@ struct Config {
     int    lookLeftControl  = gamepad::kDPadLeft;
     int    lookRightControl = gamepad::kDPadRight;
     int    lookBackControl  = gamepad::kDPadDown;
+    // The trick's (Config::supermanTrick): a control and a key, either one held. Unbound until picked
+    // (kNone, 0); keybinds too: TrickControl, TrickKey in [Look].
+    int    trickControl     = gamepad::kNone;
+    int    trickKey         = 0;
     double lookSideDeg     = 90.0;        // how far left / right looks turn the head
     double lookTurnSpeed   = 12.0;        // 1/s how quickly the head turns (12: 90 deg in about 0.25 s)
     double apexLook        = 0.0;         // 0..1 in corners the head turns toward the apex
@@ -164,6 +168,7 @@ struct Config {
     int    jerseyUntuck = 0;              // your rider's jersey: 0 tucked in (as the game has it), 1 untucked, 2 works loose as you lean forward and back
     double jerseyLooseMinutes = 5.0;      // 1..30 WORKS LOOSE: about how many minutes of riding until it's all the way out
     int    jerseyFit = 0;                 // untucked / works loose: 0 baggy (the jersey flow all over), 1 fitted (tight but for the loose hem)
+    bool   supermanTrick = false;         // your rider does a superman in the air while the trick's button is held (tricks.h; 3rd person)
     bool   shadowGround     = true;       // detailed shadows: the ground turned away from the sun is shaded (berm faces, slopes)
     double shadowSoftness   = 0.5;        // 0..1 detailed shadows' edges: 0 crisp, 1 soft (and the steps a
                                           // low sun leaves on a berm's face smoothed the most)

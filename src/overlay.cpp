@@ -2588,6 +2588,18 @@ const RowDef kRows[] = {
         .Help("How Jersey flow moves an untucked jersey. BAGGY: the whole jersey moves in the wind. FITTED: the "
               "jersey is tight to your body and only moves a little, while the loose hem hanging out over the "
               "pants flaps more. With WORKS LOOSE, the hem flaps more as it comes out."),
+    Toggle(kTabExperimental, nullptr,           "Superman trick", &Config::supermanTrick)
+        .Help("Experimental. Hold the trick's button in the air and your rider grabs the back of the seat and "
+              "swings out behind the bike; let go and it comes back. It comes back by itself before you land, and only starts "
+              "with enough air for it. Only a picture: the bike rides just the same, and only you see it. In "
+              "3rd person, with the First person mod off. Pick the button below."),
+    PadRow(kTabExperimental, nullptr,           "Trick button", &Config::trickControl).Child()
+        .Help("Hold it in the air for the superman. Click it, then press any button, trigger or paddle on your "
+              "controller, or push a stick the way you want. Backspace clears it, Esc cancels. Pick one the game "
+              "doesn't use: the game still gets it too."),
+    KeyRow(kTabExperimental, nullptr,           "Trick key", &Config::trickKey).Child()
+        .Help("The same on the keyboard: hold it in the air. Click it, then press the new key. Backspace clears "
+              "it, Esc cancels. Pick one the game doesn't use."),
     // ======== REPLAY ========
     Toggle(kTabReplay, "REPLAY CONTROLS",  "Replay controls",      &Config::replayControls)
         .Help("A control bar over replays you watch (a saved replay, or one played from the game's menu) - never "
@@ -3469,6 +3481,8 @@ Input ReadInput(HWND window, bool focus, int width, int height, double now)
 
 const char* KeyName(int vk)
 {
+    if (vk <= 0)
+        return "NONE";
     static char name[32];
     const UINT scanCode = MapVirtualKeyA(static_cast<UINT>(vk), MAPVK_VK_TO_VSC);
     if (!scanCode || GetKeyNameTextA(static_cast<LONG>(scanCode << 16), name, sizeof name) <= 0)
@@ -3693,6 +3707,7 @@ bool WeatherRowHidden(const RowDef& def, const Config& cfg)
            (def.option == &Config::speedoUnits && !cfg.speedometer) ||
            (def.number == &Config::jerseyLooseMinutes && cfg.jerseyUntuck != 2) ||
            (def.option == &Config::jerseyFit && cfg.jerseyUntuck == 0) ||
+           ((def.pad == &Config::trickControl || def.key == &Config::trickKey) && !cfg.supermanTrick) ||
            (lightsRow && !cfg.stadiumLights);
 }
 
@@ -3743,6 +3758,7 @@ const char* KeyConflict(int vk, int Config::* field, const Config& cfg)
         { &Config::reloadKey,       "THE RELOAD KEY (MXCAM.INI)" },
         { &Config::dumpKey,         "THE FRAME DUMP KEY (MXCAM.INI)" },
         { &Config::traceKey,        "THE TRACE KEY (MXCAM.INI)" },
+        { &Config::trickKey,        "THE TRICK KEY" },
     };
     for (const auto& b : bound)
         if (b.key != field && cfg.*b.key == vk)
@@ -3775,6 +3791,7 @@ void ListenForPad(double now)
         { &Config::lookLeftControl,  "LOOK LEFT" },
         { &Config::lookRightControl, "LOOK RIGHT" },
         { &Config::lookBackControl,  "LOOK BACK" },
+        { &Config::trickControl,     "THE TRICK BUTTON" },
     };
     for (const auto& l : looks) {
         if (control != gamepad::kNone && l.field != def.pad && cfg.*l.field == control) {
@@ -3803,7 +3820,7 @@ void ListenForKey(double now)
         ListenForPad(now);
         return;
     }
-    const int vk = PollNewKey();
+    int vk = PollNewKey();
     if (!vk)
         return;
     const RowDef& def = kRows[g_panel.listening];
@@ -3815,6 +3832,8 @@ void ListenForKey(double now)
     Config& cfg = EditConfig();
     char text[128], label[64];
     Upper(def.label, label, sizeof label);
+    if (def.key == &Config::trickKey && (vk == VK_BACK || vk == VK_DELETE))
+        vk = 0;  // (the one key that can be left unbound)
     if (const char* conflict = KeyConflict(vk, def.key, cfg)) {
         snprintf(text, sizeof text, "%s IS ALREADY %s", KeyName(vk), conflict);
         SetStatus(text, now);

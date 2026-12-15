@@ -103,6 +103,9 @@ void EndShadowDraw();
 unsigned ShadowCacheRefresh();
 bool ShadowCacheOn();
 bool ShadowCacheLiveEarly();
+// This frame's camera along the sun's axes: a ShadowMatrices light modelview's place plus this is where it
+// stands in the world, the same however the camera moves or turns.
+void ShadowCacheCamera(double at[3]);
 bool BeginStaticShadowDraw();
 void EndStaticShadowDraw();
 

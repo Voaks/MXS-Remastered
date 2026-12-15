@@ -19,7 +19,13 @@
 //     lightning the rain with Lightning=1: a strike ahead 0.1 s in (MXCAM_TEST_LIGHTNING; another time
 //               in that variable), its bolt white-hot against the sky and its flash lighting the clouds
 //     shadows   screen-space sun shadows only: the object shades the ground beside it
+//     shadowpass  a rider rides past a row of blocks: their shadows hold still in every frame, none blinks
+//     shadowride  the camera rides between rows of blocks, looking from side to side, nobody near them: the same
 //     offscreen shadow maps: a tower behind the camera shades the ground in view
+//     superman  third person off a jump, the trick's button held all along: your rider's bones, as the driver has them
+//               while each piece is drawn, go out behind the bike in the air and are the game's again before it lands
+//               (MXCAM_TEST_TRICK_FIRST=1: the first person mod on, two seconds in your rider's head first, as a player
+//               who switches: the bike the mod followed there mustn't keep you on the ground.)
 //     hilltilt  third person up a 30 degree climb, the chase camera's look fixed: Hill tilt turns it up (the
 //               horizon lower; MXCAM_TEST_HILL=0 for the setting off, MXCAM_TEST_HILL_HORIZON its row to beat)
 //               (MXCAM_TEST_HILL_GROUND=1: the mod given a heightmap with the slope in it - the tilt then starts as the hill
@@ -76,6 +82,8 @@
 //   Run:
 //     postfx_test.exe bin\x64\Release\opengl32.dll off|neutral|dirt|night|defaults
 
+#include "rider_pose.h"
+
 #include <windows.h>
 #include <GL/gl.h>
 #include <algorithm>
@@ -84,6 +92,7 @@
 #include <cstring>
 #include <share.h>
 #include <string>
+#include <array>
 #include <vector>
 
 namespace {
@@ -485,6 +494,9 @@ int main(int argc, char** argv)
         settings = base;
     else if (mode == "shadows")  // screen-space shadows alone
         settings = base.replace(base.find("Shadows=0"), 9, "Shadows=1\nShadowMap=0");
+    else if (mode == "shadowpass" || mode == "shadowride")  // a rider past a row of blocks / the camera between rows of them, shadow maps
+        settings = std::string("[General]\nEnabled=0\n") +
+                   base.replace(base.find("Shadows=0"), 9, "Shadows=1\nShadowMap=1\nShadowDistanceM=70\nShadowResolution=1");
     else if (mode == "offscreen" || stadium || hillTree || decal)  // shadow maps alone (the screen-space ones as short as they go)
         settings = base.replace(base.find("Shadows=0"), 9, "Shadows=1\nShadowMap=1\nShadowLength=1");
     else if (mode == "headlight" || mode == "narrowbeam" || mode == "thirdperson" || mode == "headlightup" ||
@@ -529,7 +541,12 @@ int main(int argc, char** argv)
         settings = base + "[Other]\nHidePitBoard=1\n";
     else if (mode == "dof")
         settings = base.replace(base.find("DepthOfField=0"), 14, "DepthOfField=1\nDofFocus=60");
-    else if (mode == "hilltilt")  // third person up a 30 degree climb: the chase camera tilted up (MXCAM_TEST_HILL: the setting)
+    else if (mode == "superman") {  // a trick off a jump
+        settings = std::string(getenv("MXCAM_TEST_TRICK_FIRST") ? "[General]\nEnabled=1\n" : "[General]\nEnabled=0\n") +
+                   base.replace(base.find("Shadows=0"), 9, "Shadows=1\nShadowMap=1\nTireMarks=1\nSupermanTrick=1").replace(base.find("TireMarks=0"), 11, "");
+        SetEnvironmentVariableA("MXCAM_TEST_HILL_GROUND", "2");
+        SetEnvironmentVariableA("MXCAM_TEST_TRICK_HELD", "0.2");
+    } else if (mode == "hilltilt")  // third person up a 30 degree climb: the chase camera tilted up (MXCAM_TEST_HILL: the setting)
         settings = base + "[Camera]\nHillTilt=" + (getenv("MXCAM_TEST_HILL") ? getenv("MXCAM_TEST_HILL") : "1") + "\n";
     else if (mode == "motion")  // the helmet cam off: its smoothing would take most of the turning out
         settings = "[General]\nEnabled=0\n" + base.replace(base.find("MotionBlur=0"), 12, "MotionBlur=1");
@@ -1132,9 +1149,10 @@ int main(int argc, char** argv)
     const bool bodyShadow = mode == "bodyshadow";
     const bool headShadow = mode == "headshadow" || bodyShadow;
     const bool farTower = mode == "longshadow" || mode == "oldshadow" || mode == "longsharp";
-    const float sunEye[3] = { mode == "shadows" ? 0.8f : mode == "backshadow" ? 0.25f : (mode == "offscreen" || stadium || hillTree || decal) || farTower ? 0.0f : headShadow ? -0.5f : 0.3f,
-                              mode == "shadows" ? 0.6f : mode == "backshadow" ? 0.95f : (mode == "offscreen" || stadium || hillTree || decal) || farTower ? 0.15f : headShadow ? 0.17f : 0.8f,
-                              mode == "shadows" ? 0.0f : (mode == "offscreen" || stadium || hillTree || decal) || farTower ? 0.99f : headShadow ? 0.83f : 0.5f };
+    const bool passSun = mode == "shadowpass" || mode == "shadowride";
+    const float sunEye[3] = { passSun ? 0.0f : mode == "shadows" ? 0.8f : mode == "backshadow" ? 0.25f : (mode == "offscreen" || stadium || hillTree || decal) || farTower ? 0.0f : headShadow ? -0.5f : 0.3f,
+                              passSun ? 0.75f : mode == "shadows" ? 0.6f : mode == "backshadow" ? 0.95f : (mode == "offscreen" || stadium || hillTree || decal) || farTower ? 0.15f : headShadow ? 0.17f : 0.8f,
+                              passSun ? -0.66f : mode == "shadows" ? 0.0f : (mode == "offscreen" || stadium || hillTree || decal) || farTower ? 0.99f : headShadow ? 0.83f : 0.5f };
     const float hud[16] = { 0.05f, 0, 0, 0, 0, 0.05f, 0, 0, 0, 0, 0.05f, 0, 0, 0.3f, -1, 1 };  // scaled: the HUD
     const float flare[16] = { 0.05f, 0, 0, 0, 0, 0.05f, 0, 0, 0, 0, 0.05f, 0, -0.3f, 0.3f, -1, 1 };  // the game's lens flare
     // (hidehud: the game's speedometer dial, left of the flare - not hidden with only the pit board hidden.)
@@ -1351,7 +1369,66 @@ int main(int argc, char** argv)
     int timedFrames = 0;
     float lastX0 = 0.0f;  // (bikedirt: where your bike stood at the end)
     bool sawIntruder = false;  // (bikedirt: another bike's part against yours was drawn)
+    // superman: how far your rider's hips are from where the game has them, frame by frame.
+    struct TrickSample { float t, height, hips, hands, helmetBack; };
+    std::vector<TrickSample> trickSamples;
+    GLuint limbArrays[11] = {};
+    const float kUpFeet = 23.0f, kGravityFeet = 32.185f, kTakeOff = getenv("MXCAM_TEST_TRICK_FIRST") ? 3.4f : 1.2f, kAir = 2.0f * kUpFeet / kGravityFeet;
+    if (mode == "superman") {
+        frames = 100000;
+        gl.GenVertexArrays(11, limbArrays);
+        // (Each bone's limb at rest: a box. The tenth the helmet's, round its own middle; the eleventh the bike's.)
+        const float box[11][6] = { { -2.65f, 0.72f, -0.14f, -1.45f, 1.02f, 0.16f }, { 1.45f, 0.72f, -0.14f, 2.65f, 1.02f, 0.16f },
+                                   { -1.46f, 0.70f, -0.16f, -0.5f, 1.05f, 0.18f }, { 0.5f, 0.70f, -0.16f, 1.46f, 1.05f, 0.18f },
+                                   { -0.45f, -3.9f, -0.3f, -0.1f, -2.2f, 0.2f }, { 0.1f, -3.9f, -0.3f, 0.45f, -2.2f, 0.2f },
+                                   { -0.5f, -2.2f, -0.25f, -0.05f, -0.8f, 0.25f }, { 0.05f, -2.2f, -0.25f, 0.5f, -0.8f, 0.25f },
+                                   { -0.6f, -0.9f, -0.35f, 0.6f, 1.2f, 0.35f }, { -0.4f, -0.45f, -0.55f, 0.4f, 0.45f, 0.45f },
+                                   { -0.35f, -0.9f, -2.3f, 0.35f, 1.3f, 2.3f } };
+        for (int b = 0; b < 11; ++b) {
+            float v[24];
+            for (int i = 0; i < 8; ++i)
+                for (int c = 0; c < 3; ++c)
+                    v[i * 3 + c] = box[b][cube[i * 3 + c] > 0.25f ? 3 + c : c];
+            mesh(limbArrays[b], v, sizeof v, 3, cubeIndices, sizeof cubeIndices);
+        }
+        gl.BindVertexArray(0);
+    }
+    // shadowpass: how bright the ground is in each block's shadow, frame by frame.
+    const bool shadowRide = mode == "shadowride", shadowPass = mode == "shadowpass" || shadowRide;
+    constexpr int kPassBlocks = 60;
+    const auto PassX = [&](int k) { return shadowRide ? (k % 3 - 1) * 14.0f : (k - 6) * 10.0f; };
+    const auto PassZ = [&](int k) { return shadowRide ? -40.0f - (k / 3) * 15.0f : k < 13 ? -50.0f : 3000.0f; };
+    std::vector<std::array<int, kPassBlocks>> passSamples;
+    if (shadowPass) {
+        frames = 260;
+        MakeView(0, 22.0f, 0, 24.0f, 0.0f, view);
+    }
+    GLuint passArray = 0;
+    if (shadowPass) {  // (4 units a side, in the mesh: a scaled modelview is the HUD's)
+        float big[24];
+        for (int i = 0; i < 24; ++i)
+            big[i] = cube[i] * 4.0f;
+        gl.GenVertexArrays(1, &passArray);
+        mesh(passArray, big, sizeof big, 3, cubeIndices, sizeof cubeIndices);
+        gl.BindVertexArray(0);
+    }
     for (int frameIndex = 0; frameIndex < frames; ++frameIndex) {
+        float trickTime = 0;
+        if (mode == "superman") {
+            LARGE_INTEGER count;
+            QueryPerformanceCounter(&count);
+            trickTime = static_cast<float>(double(count.QuadPart - runStart.QuadPart) / double(frequency.QuadPart));
+            if (trickTime > kTakeOff + kAir + 0.6f)
+                frames = frameIndex + 1;
+            const float yaw = 0.9f, air = trickTime - kTakeOff;
+            const float high = air > 0 && air < kAir ? kUpFeet * air - 0.5f * kGravityFeet * air * air : 0.0f;
+            // (MXCAM_TEST_TRICK_FIRST: the first person mod on, in your rider's head to begin with.)
+            static const bool first = getenv("MXCAM_TEST_TRICK_FIRST") != nullptr;
+            if (first && trickTime < 2.2f)
+                MakeView(0.0f, 6.3f, -39.0f * trickTime - 0.9f, 12.0f, 0.0f, view);
+            else
+                MakeView(0.0f - 12.0f * -std::sin(yaw), 7.5f + high, -39.0f * trickTime + 12.0f * std::cos(yaw), 12.0f, yaw * 57.29578f, view);
+        }
         if (roostRun) {  // the last frame 1.3 s in: your bike still in view, its roost trailing behind it
             LARGE_INTEGER count;
             QueryPerformanceCounter(&count);
@@ -1394,6 +1471,8 @@ int main(int argc, char** argv)
                 fclose(out);
             }
         }
+        if (shadowRide)
+            MakeView(0, 22.0f, -0.5f * frameIndex, 24.0f, 45.0f * std::sin(frameIndex * 0.04f), view);
         if (mode == "motion")  // the head turning quickly from side to side
             MakeView(0, 1.6f, 0, 12.0f, frameIndex % 2 ? 1.0f : -1.0f, view);
         // headshadow: for a while the game's camera sits 1.5 m behind your head (a replay, another
@@ -1508,6 +1587,87 @@ int main(int argc, char** argv)
             gl.Uniform3fv(oColor, 1, brick);
             gl.BindVertexArray(arrays[1]);
             p_glDrawElements(GL_TRIANGLES, 36, GL_UNSIGNED_SHORT, nullptr);
+        }
+
+        // shadowride: the rider far off to the side all along.
+        // shadowpass: a rider along the far side of a row of blocks 10 units apart, right to the end and away
+        // (a unit a frame: ~18 m/s at 60 frames a second), the blocks' shadows toward the camera.
+        if (shadowPass && rider) {
+            const float facing[9] = { 0, 0, 1,  0, 1, 0,  -1, 0, 0 };
+            Rider(facing, shadowRide ? -400.0f : -130.0f + frameIndex, 2.9f, -56.0f, 3.2808f);
+            gl.UseProgram(object);
+            gl.UniformMatrix4fv(oProj, 1, GL_FALSE, projection);
+            gl.Uniform3fv(oLight, 1, sunEye);
+            gl.BindVertexArray(passArray);
+            for (int k = 0; k < kPassBlocks; ++k) {
+                const float block[16] = { 1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0,  PassX(k), 0, PassZ(k), 1 };
+                float blockView[16];
+                Mul(view, block, blockView);
+                gl.UniformMatrix4fv(oMv, 1, GL_FALSE, blockView);
+                p_glDrawElements(GL_TRIANGLES, 36, GL_UNSIGNED_SHORT, nullptr);
+            }
+        }
+
+        // superman: your bike and rider off a jump at 12 m/s, 1.4 s in the air.
+        if (mode == "superman" && bike) {
+            using namespace riderpose;
+            using PFN_GetUniformfv = void(APIENTRY*)(GLuint, GLint, GLfloat*);
+            static const auto getUniform = reinterpret_cast<PFN_GetUniformfv>(p_wglGetProcAddress("glGetUniformfv"));
+            const float air = trickTime - kTakeOff;
+            const float high = air > 0 && air < kAir ? kUpFeet * air - 0.5f * kGravityFeet * air * air : 0.0f;
+            const V at{ 0.0, 1.8 + high, -39.0 * trickTime };
+            const Pose ride = Moved(Riding(42, { 0, 2.35, 1.15 }), Turn({ 1, 0, 0 }, 0), at);
+            UseBike(steelTex);
+            float model[16] = { 1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0,  0, float(at.y), float(at.z), 1 }, mv[16];
+            Mul(view, model, mv);
+            gl.UniformMatrix4fv(bMv, 1, GL_FALSE, mv);
+            gl.BindVertexArray(limbArrays[10]);
+            p_glDrawElements(GL_TRIANGLES, 36, GL_UNSIGNED_SHORT, nullptr);
+            TrickSample s{ trickTime, high, 0, 0, 0 };
+            for (int b = 0; b < 9; ++b) {  // (a piece a bone, with all the bones in an order of its own, that one first)
+                float c[27], p[27], r[81];
+                for (int i = 0; i < 9; ++i) {
+                    const int from = (i + b) % 9;
+                    std::copy(kCentre + from * 3, kCentre + from * 3 + 3, c + i * 3);
+                    std::copy(ride.p + from * 3, ride.p + from * 3 + 3, p + i * 3);
+                    std::copy(ride.r + from * 9, ride.r + from * 9 + 9, r + i * 9);
+                }
+                UseBike(b == 8 ? rubberTex : steelTex);
+                gl.UniformMatrix4fv(bMv, 1, GL_FALSE, view);
+                gl.Uniform1f(bRestScale, 1.0f);
+                gl.Uniform1i(bCount, 9);
+                gl.Uniform3fv(bCentres, 9, c);
+                gl.Uniform3fv(bBones, 9, p);
+                gl.UniformMatrix3fv(bRotations, 9, GL_FALSE, r);
+                gl.BindVertexArray(limbArrays[b]);
+                p_glDrawElements(GL_TRIANGLES, 36, GL_UNSIGNED_SHORT, nullptr);
+                float t[3] = {}, m[9] = {};
+                getUniform(bike, bBones, t);  // (what the driver drew it with)
+                getUniform(bike, bRotations, m);
+                const auto Apart = [&](V rest) {  // (a point of it, against where the game has it)
+                    const V d = rest - C(b), was = Carry(ride, b, rest);
+                    return Len(V{ m[0] * d.x + m[3] * d.y + m[6] * d.z + t[0], m[1] * d.x + m[4] * d.y + m[7] * d.z + t[1],
+                                  m[2] * d.x + m[5] * d.y + m[8] * d.z + t[2] } - was);
+                };
+                if (b == 8)
+                    s.hips = static_cast<float>(Apart(C(8)));
+                if (b < 2)
+                    s.hands = (std::max)(s.hands, static_cast<float>(Apart(C(b) + V{ b ? 1.18 : -1.18, 0, 0 })));
+                gl.Uniform1i(bCount, 0);
+            }
+            // The helmet: no bones, its own modelview, looking ahead over the neck.
+            const V head = Carry(ride, 8, V{ 0, 1.94, -0.1 });
+            const float helmet[16] = { 1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0,  float(head.x), float(head.y), float(head.z), 1 };
+            Mul(view, helmet, mv);
+            UseBike(rubberTex);
+            gl.UniformMatrix4fv(bMv, 1, GL_FALSE, mv);
+            gl.BindVertexArray(limbArrays[9]);
+            p_glDrawElements(GL_TRIANGLES, 36, GL_UNSIGNED_SHORT, nullptr);
+            float after[16] = {};
+            getUniform(bike, bMv, after);  // (the game's again once it's drawn)
+            for (int i = 0; i < 16; ++i)
+                s.helmetBack = (std::max)(s.helmetBack, std::fabs(after[i] - mv[i]));
+            trickSamples.push_back(s);
         }
 
         // hilltilt: your rider climbing a 30 degree slope away from the camera at 8 m/s (after a level
@@ -2325,6 +2485,30 @@ int main(int argc, char** argv)
             }
             tireCover[frameIndex] = places ? double(muddy) / places : 0.0;
         }
+        if (shadowPass) {
+            p_glFinish();
+            p_glReadBuffer(GL_BACK);
+            p_glPixelStorei(GL_PACK_ALIGNMENT, 1);
+            p_glReadPixels(0, 0, W, H, GL_RGB, GL_UNSIGNED_BYTE, rgbEach.data());
+            std::array<int, kPassBlocks> at{};
+            for (int k = 0; k < kPassBlocks; ++k) {  // (the ground 1 unit in front of the block)
+                const float world[4] = { PassX(k), 0, PassZ(k) + 3.0f, 1 };
+                float eye[4] = {}, clip[4] = {};
+                for (int r = 0; r < 4; ++r)
+                    for (int j = 0; j < 4; ++j)
+                        eye[r] += view[j * 4 + r] * world[j];
+                for (int r = 0; r < 4; ++r)
+                    for (int j = 0; j < 4; ++j)
+                        clip[r] += projection[j * 4 + r] * eye[j];
+                const int x = static_cast<int>((clip[0] / clip[3] * 0.5f + 0.5f) * W);
+                const int y = static_cast<int>((clip[1] / clip[3] * 0.5f + 0.5f) * H);
+                const bool inReach = clip[3] > 8.0f && (!shadowRide || clip[3] < 160.0f);  // (shadowride: well inside the shadow distance)
+                at[k] = inReach && x >= 8 && x < W - 8 && y >= 8 && y < H - 8 ? rgbEach[(static_cast<size_t>(y) * W + x) * 3] : -1;
+            }
+            for (int& v : at)  // (the HUD squares in front of it: not the ground)
+                v = v > 118 ? -1 : v;
+            passSamples.push_back(at);
+        }
         if (mode == "tires" && frameIndex == 10) {
             p_glFinish();
             p_glReadBuffer(GL_BACK);
@@ -2334,6 +2518,19 @@ int main(int argc, char** argv)
         const bool captureFrame =
             frameIndex == (gamerTags || hideHud || headShadow || rival || stadiumSwap || roostRun || riderFar || (rearHidden && !gateBox) ||
                            getenv("MXCAM_TEST_SECONDS") ? frames - 1 : 11);
+        if (mode == "superman") {  // (pictures along the way: shot0..5.bmp)
+            static const float shots[6] = { 1.0f, 1.45f, 1.6f, 1.9f, 2.25f, 2.55f };
+            static int shot = 0;
+            if (shot < 6 && trickTime >= shots[shot] + kTakeOff - 1.2f) {
+                std::vector<unsigned char> pixels(static_cast<size_t>(W) * H * 3);
+                p_glFinish();
+                p_glReadBuffer(GL_BACK);
+                p_glPixelStorei(GL_PACK_ALIGNMENT, 1);
+                p_glReadPixels(0, 0, W, H, GL_RGB, GL_UNSIGNED_BYTE, pixels.data());
+                WriteBmp(dir + L"shot" + std::to_wstring(shot) + L".bmp", pixels, W, H);
+                ++shot;
+            }
+        }
         if (captureFrame) {
             p_glFinish();
             p_glReadBuffer(GL_BACK);
@@ -3521,6 +3718,67 @@ int main(int argc, char** argv)
         const bool off = getenv("MXCAM_TEST_TAGS_OFF") != nullptr;
         Check(off ? white < 20 : white > 60, "the riders in sight have their names over them");
         Check(onWall == 0, "nothing shows through the wall");
+    } else if (shadowPass) {
+        // (From frame 20, all warmed up: how dark each one's ground is, the median of what's seen of it; brighter than four
+        // frames before and after both is a blink.)
+        int seen = 0, blinks = 0, blinked = 0, worst = 0, middle = 0;
+        for (int k = 0; k < kPassBlocks; ++k) {
+            std::vector<int> all;
+            for (size_t i = 20; i < passSamples.size(); ++i)
+                if (passSamples[i][k] >= 0)
+                    all.push_back(passSamples[i][k]);
+            if (all.size() < 10)
+                continue;
+            std::sort(all.begin(), all.end());
+            const int dark = all[all.size() / 2];
+            ++seen;
+            middle = dark;
+            int frames1 = 0;
+            for (size_t i = 24; i + 4 < passSamples.size(); ++i) {
+                if (passSamples[i][k] < 0 || passSamples[i - 4][k] < 0 || passSamples[i + 4][k] < 0)
+                    continue;
+                const int up = passSamples[i][k] - (std::max)(passSamples[i - 4][k], passSamples[i + 4][k]);
+                worst = (std::max)(worst, up);
+                if (up > 20) {  // (a shadow gone is 26 to 37; its soft edge moving by, up to 13)
+                    ++frames1;
+                    if (getenv("MXCAM_TEST_VERBOSE"))
+                        printf("      block %d: %d -> %d on frame %zu\n", k, dark, passSamples[i][k], i);
+                }
+            }
+            blinks += frames1;
+            blinked += frames1 > 0 ? 1 : 0;
+        }
+        printf("    %s: %d blocks' shadows in sight (the last one's ground %d); %d of them blinked, %d frames in all (%d brighter at most)\n",
+               mode.c_str(), seen, middle, blinked, blinks, worst);
+        Check(seen >= 5, "shadowpass: blocks in sight");
+        Check(blinks == 0, "shadowpass: no block's shadow blinks as a rider (or the camera) passes it");
+    } else if (mode == "superman") {
+        float ground = 0, most = 0, hands = 0, landing = 0, helmet = 0, jump = 0, first = -1, home = -1;
+        for (size_t i = 0; i < trickSamples.size(); ++i) {
+            const TrickSample& s = trickSamples[i];
+            const float air = s.t - kTakeOff;
+            if (air < 0 || air > kAir)
+                ground = (std::max)(ground, s.hips);
+            if (air > kAir - 0.05f)
+                landing = (std::max)(landing, (std::max)(s.hips, s.hands));
+            if (s.hips > 0.01f && first < 0)
+                first = air;
+            if (s.hips > 0.01f)
+                home = air;
+            most = (std::max)(most, s.hips);
+            hands = (std::max)(hands, s.hands);
+            if (s.t > kTakeOff)  // (in first person before it the mod's own view is in there)
+                helmet = (std::max)(helmet, s.helmetBack);
+            if (i > 0)
+                jump = (std::max)(jump, std::fabs(s.hips - trickSamples[i - 1].hips) / (std::max)(0.001f, s.t - trickSamples[i - 1].t));
+        }
+        printf("    superman: %zu frames, %.2f s of air; the hips move up to %.2f ft (fastest %.1f ft/s), out from %.2f s, home at %.2f s; "
+               "the hands %.3f ft\n", trickSamples.size(), kAir, most, jump, first, home, hands);
+        Check(ground < 1e-3f, "superman: on the ground your rider is as the game has it, the button held or not");
+        Check(most > 1.5f, "superman: in the air your rider swings out");
+        Check(landing < 1e-3f && home > 0, "superman: back on the bike before it lands");
+        Check(hands > 1.5f, "superman: the hands leave the bars for the seat");
+        Check(helmet < 1e-4f, "superman: the helmet's modelview is the game's again after it");
     } else if (mode == "hilltilt") {
         // Looking up, the far edge of the ground (the horizon) sits lower in the picture: the first row down a
         // column clear of the HUD squares that isn't the sky's colour.

@@ -67,6 +67,7 @@ std::atomic<int> g_xinputPad{ -1 };  // XInput slot in use, -1 = none
 std::atomic<int> g_joystick{ -1 };   // joystick id in use, -1 = none
 std::atomic<unsigned> g_paddles{ 0 };     // bits 0..3, from the Windows.Gaming.Input thread
 std::atomic<bool>     g_havePaddlePad{ false };
+std::atomic<bool>     g_paddlesStarted{ false };  // the Windows.Gaming.Input thread (StartPaddles)
 
 #else
 constexpr double kSearchInterval = 1.0;  // s between looks for a controller plugged in
@@ -354,6 +355,16 @@ void Start()
         else
             Log("gamepad: could not start the controller search (error %lu)", GetLastError());
     }
+}
+
+// Windows.Gaming.Input only when a paddle is wanted: one is bound (IsDown asked about it) or a bind
+// is being picked in the menu. Never at startup: a player's game crashed on startup with a controller
+// plugged in (v1.7), right after this thread found the pad, and it's only ever needed for paddles.
+void StartPaddles()
+{
+    if (g_paddlesStarted.exchange(true))
+        return;
+    Log("gamepad: a paddle is wanted: Windows.Gaming.Input started");
     if (HANDLE thread = CreateThread(nullptr, 0, PaddleThread, nullptr, 0, nullptr))
         CloseHandle(thread);
 }
@@ -602,7 +613,16 @@ void Poll()
 #endif
 }
 
-bool IsDown(Control control) { return control != kNone && Down(g_state, control); }
+bool IsDown(Control control)
+{
+    if (control == kNone)
+        return false;
+#ifdef _WIN32
+    if (KindOf(control) == kPaddle)
+        StartPaddles();
+#endif
+    return Down(g_state, control);
+}
 
 double XInputAxis(int axis)
 {
@@ -619,6 +639,9 @@ double JoyAxis(int axis) { return g_state.joy && axis >= 0 && axis < 6 ? g_state
 
 void StartCapture()
 {
+#ifdef _WIN32
+    StartPaddles();  // (a paddle can be picked)
+#endif
     ListControls();
     for (int i = 0; i < g_allCount; ++i)
         g_held[i] = Down(g_state, g_all[i]);

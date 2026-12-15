@@ -5,7 +5,7 @@
 //   (DEFAULTS and a pasted code leave them), saved and loaded with the rest.
 //
 //   Build from a Developer Command Prompt:
-//     cl /nologo /EHsc /std:c++17 /W4 tests\preset_test.cpp src\config.cpp src\log.cpp user32.lib
+//     cl /nologo /EHsc /std:c++17 /W4 tests\preset_test.cpp src\config.cpp src\log.cpp src\gamepad.cpp user32.lib
 //   Run:
 //     preset_test.exe
 
@@ -57,30 +57,35 @@ int main()
 
     // Preset 2: its own settings.
     EditConfig().bloom = 0.1;
-    EditConfig().hideHud = true;
+    EditConfig().hidePitBoard = true;
     EditConfig().menuKey = 0x50;  // a keybind: not part of the presets
     SwitchPreset(0);
-    Check(Same(GetConfig().bloom, 0.9) && !GetConfig().hideHud, "back on preset 1: its settings, not preset 2's");
+    Check(Same(GetConfig().bloom, 0.9) && !GetConfig().hidePitBoard, "back on preset 1: its settings, not preset 2's");
     Check(GetConfig().menuKey == 0x50, "keybinds stay the same across presets");
     SwitchPreset(1);
-    Check(Same(GetConfig().bloom, 0.1) && GetConfig().hideHud, "preset 2 kept its changes");
+    Check(Same(GetConfig().bloom, 0.1) && GetConfig().hidePitBoard, "preset 2 kept its changes");
 
     // Preset 3 differs too; save on preset 2.
     SwitchPreset(2);
     EditConfig().shadows = 1.0;
     EditConfig().customCamera = true;
     SwitchPreset(1);
+    EditConfig().supermanTrick = true;  // (preset 2's; its button and key are every preset's)
+    EditConfig().trickControl = gamepad::ParseControl("A");
+    EditConfig().trickKey = 0x54;
     Check(SaveConfig(), "saved");
 
     // Reload: on preset 2, the others as they were.
     EditConfig().bloom = 0.77;  // unsaved: lost on reload
     ReloadConfig();
+    Check(GetConfig().supermanTrick && GetConfig().trickKey == 0x54 && GetConfig().trickControl == gamepad::ParseControl("A") &&
+              gamepad::ParseControl("A") != gamepad::kNone, "the trick, its button and its key come back");
     Check(ActivePreset() == 1, "the game starts on the preset in use when saved");
-    Check(Same(GetConfig().bloom, 0.1) && GetConfig().hideHud && GetConfig().menuKey == 0x50,
+    Check(Same(GetConfig().bloom, 0.1) && GetConfig().hidePitBoard && GetConfig().menuKey == 0x50,
           "preset 2's settings, as saved");
     SwitchPreset(0);
     Check(Same(GetConfig().bloom, 0.9) && Same(GetConfig().shadows, 0.4) && Same(GetConfig().horizonLock, 0.25) &&
-              !GetConfig().hideHud,
+              !GetConfig().hidePitBoard,
           "preset 1's settings, as saved");
     SwitchPreset(2);
     Check(Same(GetConfig().shadows, 1.0) && GetConfig().customCamera && Same(GetConfig().bloom, 0.9),

@@ -75,6 +75,7 @@
 #include "terrain.h"
 #include "texfilter.h"
 #include "tilled.h"
+#include "tricks.h"
 #include "stadiumlights.h"
 
 namespace mxcam {
@@ -275,6 +276,22 @@ void BeforeVertexArrayChange();  // (see g_seeThroughPending)
 unsigned g_bufferEpoch = 0;
 std::unordered_map<GLuint, unsigned> g_vaoEpoch;
 
+// A piece of scenery (one draw at one place in the world: KeptPieceOf) and which of the kept map's cascades
+// hold it: those it was in when they were last drawn anew. One that a rider's just left isn't in any yet
+// (it was drawn as moving, MayMove) - it's drawn into every frame's map until it is. (Before, it was left
+// to the kept map at once: its shadow was gone for up to three frames, behind every rider on the track - the
+// ground by the tuff blocks and banners flickered.)
+struct KeptPiece {
+    unsigned last = 0;        // the last frame it was drawn as scenery, at this place
+    bool     still = false;   // as it was the frame before, too (a block tumbling on isn't: not kept)
+    unsigned in[4] = {};      // for each cascade, the frame it was last drawn into the kept map (g_keptDrawn)
+    unsigned long long key = 0;
+    KeptPiece* next = nullptr;  // the one drawn after it the last time: the game draws in the same order, mostly
+};
+std::unordered_map<unsigned long long, KeptPiece> g_keptPieces;
+KeptPiece* g_keptBefore = nullptr;  // the one last drawn
+unsigned g_keptDrawn[4] = {};  // the frame each of the kept map's cascades was last drawn anew
+
 struct DeferredCaster {
     GLuint   program = 0, vao = 0, elementBuffer = 0;
     DrawCall draw;
@@ -289,6 +306,7 @@ struct DeferredCaster {
     GLfloat  attrib[kConstAttribs][4] = {};
     int      uniforms = -1;      // its program's other uniforms as it was drawn: g_uniformSnaps[uniforms]
     bool     moving = true;      // drawn into every frame's map; false: scenery, kept (postfx ShadowCache)
+    KeptPiece* kept = nullptr;   // (scenery: which of the kept map's cascades have it; good until the casters are drawn)
 };
 std::vector<DeferredCaster> g_deferredCasters;
 // A see-through draw (a tree, after the first one: postfx::WantsSeeThroughDepth) held back as drawn -
@@ -850,6 +868,16 @@ void TestHillField()
     static const bool test = GetEnvironmentVariableA("MXCAM_TEST_HILL_GROUND", nullptr, 0) > 0;
     if (!test || g_hillField.w > 0)
         return;
+    char kind[8] = "";
+    GetEnvironmentVariableA("MXCAM_TEST_HILL_GROUND", kind, sizeof kind);
+    if (kind[0] == '2') {  // (superman's: level everywhere)
+        g_hillField.w = g_hillField.h = 301;
+        g_hillField.spacing = 10.0;
+        g_hillField.originX = g_hillField.originZ = -1500.0;
+        g_hillField.tried = true;
+        g_hillField.heights.assign(301 * 301, 0.0f);
+        return;
+    }
     HillField& f = g_hillField;
     f.w = 201;
     f.h = 251;
@@ -864,7 +892,7 @@ void TestHillField()
             f.heights[static_cast<size_t>(j) * f.w + i] = static_cast<float>(z < -6.8 ? (-6.8 - z) * 0.57735 : 0.0);
         }
 }
-bool HillTiltWantsHeights() { return GetConfig().hillTilt > 0.0 && !g_hillField.tried; }
+bool HillTiltWantsHeights() { return (GetConfig().hillTilt > 0.0 || GetConfig().supermanTrick) && !g_hillField.tried; }  // (and the tricks')
 void HillTiltNewTrack() { g_hillField = HillField{}; }
 bool HillGroundAt(double x, double z, double& y)
 {
@@ -2579,6 +2607,16 @@ void NoteFlagDraw(const SkinnedProgram& skin, const DrawCall& draw)
 }
 
 void SetJerseyFlow(const SkinnedProgram& skin, bool complete, const DrawCall& draw);
+bool TrickRider(SkinnedProgram& skin);             // (tricks: below, after the rider dirt's)
+void TrickHelmet(const SkinnedProgram& skin, const DrawCall& draw);
+void TrickFrame(const Config& cfg);                // (once a frame, at its end)
+void TrickDrawDone();
+double TrickAmount();                              // (for the trace)
+double TrickAirLeft();
+double TrickHeight();
+// The draw about to be made: 0 as the game has it, 1 your rider's with the trick's bones (hiddenPosition and
+// hiddenRotation hold them), 2 your helmet, moved with the trick (g_trickHelmet). Until DrawDone.
+int  g_trickDraw = 0;
 bool g_drawBothSides = false;  // the draw about to be made: the untucked jersey's piece (SetJerseyFlow), drawn both sides
 bool g_cullFace = false;       // GL_CULL_FACE, as the game set it
 bool g_cullRestore = false;    // culling turned off for this draw alone: back on after it (DrawDone)
@@ -2600,6 +2638,8 @@ void PrepareSkinnedDraw(const DrawCall& draw)
         static const GLfloat zero[3] = { 0, 0, 0 }, identity[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
         postfx::NoteSkeleton(g_program, zero, zero, identity, false, 1, skin->rawView);
     }
+    if (bones == 0 && skin->haveView && GetConfig().supermanTrick)
+        TrickHelmet(*skin, draw);
     if (complete && bones == 2 && GetConfig().racingFlags)  // (a flagger's flag?)
         NoteFlagDraw(*skin, draw);
     // (A GoPro mount watching the game's first person view: the watched rider's left-out pieces.)
@@ -2614,6 +2654,8 @@ void PrepareSkinnedDraw(const DrawCall& draw)
                              skin->rawView, g_boundTextures[0]);
 
     const Config& cfg = GetConfig();
+    if (complete && cfg.supermanTrick && TrickRider(*skin))
+        return;  // (your rider, in the middle of a trick: drawn with the trick's bones)
     bool hidden[kMaxBones] = {};
     double rest[3] = {}, size = 0;
     const bool own = complete && OwnTorso(*skin, bones, hidden, rest, &size);
@@ -4902,7 +4944,7 @@ void StartTrace(double seconds)
                      "sh_real_body_along,marks_repressed,marks_repress_waiting,marks_others_cached,marks_ms,marks_window_still,"
                      "gpu_shadow_flush_ms,gpu_effects_ms,cpu_shadow_flush_ms,cpu_effects_ms,cpu_cast_now_ms,cpu_wheel_watch_ms,"
                      "sh_boxed_out/in,cpu_draw_hooks_ms,draws_hooked,sh_flush_kindices_c0/c1/c2/c3,draw_parts_ms_snapshots/checks/bones/wheels/shadow/dirt/wet,"
-                     "see_redrawn,see_calls,see_flushes,cpu_see_redraw_ms,cpu_see_ready_ms,see_far_left_out,whip,game_step_ms,bike_rest,camera_rest,lean_along,lean_pitch_deg,lean_shift,keep_tilt_deg,keep_turn_deg,keep_below_deg,keep_edge_deg,keep_pull_m,flip,hill_tilt_deg,hill_target_deg,hill_slope_deg\n");
+                     "see_redrawn,see_calls,see_flushes,cpu_see_redraw_ms,cpu_see_ready_ms,see_far_left_out,whip,game_step_ms,bike_rest,camera_rest,lean_along,lean_pitch_deg,lean_shift,keep_tilt_deg,keep_turn_deg,keep_below_deg,keep_edge_deg,keep_pull_m,flip,hill_tilt_deg,hill_target_deg,hill_slope_deg,trick,trick_air_left_s,trick_height_m\n");
     // Times are relative to the key press: the history before it is negative.
     const double now = camera::ContentTime();
     g_traceFrames = 0;
@@ -4950,7 +4992,7 @@ void TraceFrame(bool captured)
             "%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,"
             "%.3f,%.1f,%.2f,%.2f,%.2f,%.2f,%.2f,%.1f,"
             "%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,"
-            "%.1f,%d,%d,%d,%d,%s,%s,%.3f,%.2f,%.2f,%.2f,%.4f,%.2f,%.4f,%.2f,%.2f,%.2f,%.2f,%.3f,%.3f,%.2f,%.2f,%.2f\n",
+            "%.1f,%d,%d,%d,%d,%s,%s,%.3f,%.2f,%.2f,%.2f,%.4f,%.2f,%.4f,%.2f,%.2f,%.2f,%.2f,%.3f,%.3f,%.2f,%.2f,%.2f,%.3f,%.2f,%.2f\n",
             t.rawIntervalMs, t.dtMs, g_camera.previews, g_camera.otherRotations,
             t.cut ? 1 : 0, t.reset ? 1 : 0, t.bikeTracked ? 1 : 0, t.bikeFresh ? 1 : 0, t.customWeight,
             t.rawYaw, t.rawPitch, t.rawRoll, t.bikeYaw, t.bikePitch, t.bikeRoll, t.outYaw, t.outPitch, t.outRoll,
@@ -4960,7 +5002,8 @@ void TraceFrame(bool captured)
             g_ground.awayDeg, g_ground.passes, g_ground.game, g_ground.filled, g_ground.open,
             g_ground.note[0] ? g_ground.note : "-", postfx::WheelTraceText(), t.whip, camera::LastStep() * 1000.0,
             t.bikeRestDeg, t.cameraRestDeg, t.leanAlong, t.leanPitchDeg, t.leanShift, t.keepTiltDeg, t.keepTurnDeg,
-            t.keepBelowDeg, t.keepEdgeDeg, t.keepPullM, t.flip, g_hillTilt.applied, g_hillTilt.target, g_hillTilt.slope);
+            t.keepBelowDeg, t.keepEdgeDeg, t.keepPullM, t.flip, g_hillTilt.applied, g_hillTilt.target, g_hillTilt.slope,
+            TrickAmount(), TrickAirLeft(), TrickHeight());
     }
 
     if (!g_trace)
@@ -5884,6 +5927,61 @@ bool MayMove(const GLfloat* modelview)
     return false;
 }
 
+// The scenery's record for this draw, where it stands (its light modelview's place, made the world's: to a
+// quarter of a unit - one that comes out on the other side of that is a new one, only drawn a few frames more).
+KeptPiece* KeptPieceOf(const DeferredCaster& c)
+{
+    double camera[3];
+    postfx::ShadowCacheCamera(camera);
+    unsigned long long key = 1469598103934665603ull;
+    const auto Add = [&key](unsigned long long v) {
+        key = (key ^ v) * 1099511628211ull;
+        key ^= key >> 29;
+    };
+    Add(c.vao);
+    Add(c.program);
+    Add(static_cast<unsigned long long>(c.draw.count));
+    Add(static_cast<unsigned long long>(c.draw.first));
+    Add(static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(c.draw.indices)));
+    for (int i = 0; i < 3; ++i)
+        Add(static_cast<unsigned long long>(std::llround((static_cast<double>(c.lightModelview[12 + i]) + camera[i]) * 4.0)));
+    KeptPiece* found = g_keptBefore ? g_keptBefore->next : nullptr;
+    if (!found || found->key != key) {  // (looked up only where the order changed)
+        found = &g_keptPieces[key];
+        found->key = key;
+        if (g_keptBefore)
+            g_keptBefore->next = found;
+    }
+    g_keptBefore = found;
+    KeptPiece& piece = *found;
+    if (piece.last != g_frameNumber) {  // (the same again in a frame: as it was)
+        piece.still = piece.last + 1 == g_frameNumber;
+        piece.last = g_frameNumber;
+    }
+    return &piece;
+}
+
+// The records of what's gone (a track left, what's been knocked about), now and then. (Once the casters are drawn:
+// they hold on to theirs.)
+void ForgetKeptPieces()
+{
+    static unsigned swept = 0;
+    if (g_frameNumber - swept < 600 && g_keptPieces.size() < 20000)
+        return;
+    swept = g_frameNumber;
+    g_keptBefore = nullptr;
+    for (auto& [key, piece] : g_keptPieces)
+        piece.next = nullptr;
+    for (auto it = g_keptPieces.begin(); it != g_keptPieces.end();)
+        it = g_frameNumber - it->second.last > 120 ? g_keptPieces.erase(it) : std::next(it);
+}
+
+void TrickCastSwap(ProgramModelview& modelview);  // (tricks, below)
+struct TrickCast {  // your rider's or helmet's draw in a trick: as it's drawn while this lives, then as the game had it
+    ProgramModelview& modelview;
+    explicit TrickCast(ProgramModelview& m) : modelview(m) { TrickCastSwap(modelview); }
+    ~TrickCast() { TrickCastSwap(modelview); }
+};
 void CastShadow(const DrawCall& draw)
 {
     const auto mv = g_programModelview.find(g_program);
@@ -5986,6 +6084,7 @@ void CastShadow(const DrawCall& draw)
 
     if (!postfx::WantsShadowCasters())
         return;  // (collected for the tire dirt's mask only)
+    const TrickCast trickCast(mv->second);  // (in a trick: the shadow of the pose drawn, from here on)
     // Bike & rider shadows / Object shadows (Config::shadowBikes, shadowObjects): which of them cast
     // (BikeOrRiderDraw). Everything else is an object: track objects, trees, stands.
     const Config& shadowCfg = GetConfig();
@@ -6050,6 +6149,8 @@ void CastShadow(const DrawCall& draw)
         std::copy(lightModelview, lightModelview + 16, c.lightModelview);
         c.cascades = cascades;
         c.moving = MayMove(mv->second.uploaded);
+        if (!c.moving && postfx::ShadowCacheOn())
+            c.kept = KeptPieceOf(c);
         if (g_deferredCasters.size() < 8192) {
             g_deferredCasters.push_back(c);
             postfx::NoteCast(5);
@@ -7897,6 +7998,440 @@ bool OwnHelmetDraw(const DrawCall& draw)
     return apart <= reach;
 }
 
+// ---- Tricks: your rider's superman (Config::supermanTrick, tricks.h) -------------------------------
+// While the trick's button is held in the air, your own rider's draws get the trick's bones instead of the
+// game's, as Hide torso & head does - the game's own are kept (SkinnedProgram::position), and everything that
+// finds and follows your rider goes on reading those. Its helmet, a rigid draw of its own, has its modelview
+// moved to match, that draw alone. Third person, riding; the shadow is the pose's. Nothing reaches the game.
+struct TrickState {
+    bool           held = false;       // the button
+    bool           ready = false;      // third person, riding: a trick can be done this frame
+    double         airLeft = -1;       // seconds till the wheels touch (negative: on the ground)
+    double         height = 0;         // the lower wheel over the ground (m; for the trace)
+    double         rollingFor = 0, airFor = 0;  // how long the tires have rolled / been off the ground
+    double         lastAt = -1;
+    tricks::Timing timing;
+    // Your rider, followed while a trick's on or wanted (its torso bone in the world).
+    bool     have = false;
+    unsigned frame = 0;                // the frame it was last drawn in
+    double   seenAt = 0;
+    double   torso[3] = {}, velocity[3] = {};
+    tricks::Seat seat;
+    bool     haveSeat = false;
+    // Where your bike has been (its pegs), the last frames of it: its speed now, falling freely.
+    static constexpr int kPast = 32;
+    double   past[kPast][4] = {};      // time, x, y, z
+    int      pasts = 0;
+    // This frame's pose: the game's bones and ours, matched bone by bone to each of your rider's pieces.
+    bool     posed = false;
+    unsigned posedFrame = 0;
+    double   posedAt = 0;
+    int      bones = 0;
+    GLfloat  centre[kMaxBones * 3] = {}, position[kMaxBones * 3] = {};
+    GLfloat  newPosition[kMaxBones * 3] = {}, newRotation[kMaxBones * 9] = {};
+    bool     transposed = false;
+    tricks::HeadMove head;
+};
+TrickState g_trick;
+struct TrickHelmetDraw {
+    GLfloat raw[16] = {}, uploaded[16] = {};  // moved: as ProgramModelview's
+} g_trickHelmet;
+
+void TrickForget()
+{
+    g_trick.have = g_trick.haveSeat = g_trick.posed = false;
+    g_trick.pasts = 0;
+}
+
+double TrickAmount() { return g_trick.timing.amount; }
+double TrickAirLeft() { return g_trick.airLeft; }
+double TrickHeight() { return g_trick.height; }
+
+double TrickUnits() { return postfx::GameUnitsPerMetre() > 0 ? postfx::GameUnitsPerMetre() : 3.2808; }
+
+// The lower of your bike's tires over the ground as it'd be in t seconds, falling freely as it is now (game
+// units). False: no heightmap there. (The axles from the pegs, on a 450: the rear 0.61 m back, the front 0.88 m
+// ahead and a little lower; tires 0.34 m round them.)
+bool TrickClearance(double t, double& clearance)
+{
+    const TrickState& k = g_trick;
+    const double u = TrickUnits();
+    const double at[2][2] = { { -0.61, -0.01 }, { 0.88, -0.07 } };  // forward, up
+    clearance = 1e9;
+    for (const auto& a : at) {
+        double p[3];
+        for (int i = 0; i < 3; ++i)
+            p[i] = k.seat.pegs[i] + (k.seat.forward[i] * a[0] + k.seat.up[i] * a[1]) * u + k.velocity[i] * t;
+        p[1] -= (0.34 + 0.5 * 9.81 * t * t) * u;
+        double ground = 0;
+        if (!HillGroundAt(p[0], p[2], ground))
+            return false;
+        clearance = std::min(clearance, p[1] - ground);
+    }
+    return true;
+}
+
+// Your bike's speed this moment (k.velocity), off where its pegs were about a tenth of a second ago, gravity's
+// part of it known. (postfx's own is smoothed: 0.15-0.2 s behind, and the landing looked that much further off.)
+void TrickSpeed()
+{
+    TrickState& k = g_trick;
+    const auto Past = [&](int back) -> const double* { return k.past[(k.pasts - 1 - back) % TrickState::kPast]; };
+    if (k.pasts > 0 && k.seenAt <= Past(0)[0])
+        return;  // (the same moment again: the game paused)
+    double* p = k.past[k.pasts % TrickState::kPast];
+    p[0] = k.seenAt;
+    std::copy(k.seat.pegs, k.seat.pegs + 3, p + 1);
+    if (++k.pasts >= 2 * TrickState::kPast)
+        k.pasts -= TrickState::kPast;  // (the same places in the ring)
+    const int known = std::min(k.pasts, TrickState::kPast);
+    for (int back = 1; back < known; ++back) {
+        const double* then = Past(back);
+        const double dt = p[0] - then[0];
+        if (dt < 0.09)
+            continue;
+        if (dt > 0.3 || std::fabs(p[1] - then[1]) + std::fabs(p[2] - then[2]) + std::fabs(p[3] - then[3]) > 80.0 * dt * TrickUnits())
+            return;  // (a gap, or a jump elsewhere)
+        for (int i = 0; i < 3; ++i)
+            k.velocity[i] = (p[1 + i] - then[1 + i]) / dt;
+        k.velocity[1] -= 0.5 * 9.81 * TrickUnits() * dt;
+        return;
+    }
+}
+
+// Once a frame, at its end: the button, and whether you're in the air.
+void TrickFrame(const Config& cfg)
+{
+    TrickState& k = g_trick;
+    const double now = camera::ContentTime();
+    const double dt = k.lastAt >= 0 ? std::min(0.1, std::max(0.0, now - k.lastAt)) : 0.0;
+    k.lastAt = now;
+    // (Tests: MXCAM_TEST_TRICK_HELD - the button held from that many seconds in; never a key sent anywhere.)
+    static const double testHeld = [] {
+        char text[16] = "";
+        return GetEnvironmentVariableA("MXCAM_TEST_TRICK_HELD", text, sizeof text) > 0 ? atof(text) : -1.0;
+    }();
+    static const double began = now;
+    const bool key = cfg.trickKey > 0 && cfg.trickKey < 256 && GameHasFocus() && (GetAsyncKeyState(cfg.trickKey) & 0x8000) != 0;
+    const bool pad = cfg.trickControl != gamepad::kNone && gamepad::IsDown(cfg.trickControl);
+    k.held = ((key || pad) && !OverlayPanelOpen()) || (testHeld >= 0 && now - began >= testHeld);
+    const bool before = k.ready;
+    k.ready = !(cfg.enabled && !StandsDown(cfg)) && postfx::ThirdPersonCamera() && replay::Current() == replay::Mode::Off &&
+              !replay::Watching() && !gamertags::Watching();
+    if (!k.ready) {
+        if (before) {
+            k.timing = tricks::Timing{};
+            TrickForget();
+        }
+        k.airLeft = -1;
+        return;
+    }
+    // In the air: falling freely (postfx reads it off how your rider moves, as the roost and the tire sounds).
+    double speed = 0;
+    const bool rolling = postfx::TiresRolling(speed);
+    k.rollingFor = rolling ? k.rollingFor + dt : 0.0;
+    k.airFor = rolling ? 0.0 : k.airFor + dt;
+    if (!(k.held || k.timing.amount > 0.0)) {
+        TrickForget();  // (nothing to follow: no work in the draws)
+        k.airLeft = -1;
+        k.timing.spent = false;
+        return;
+    }
+    if (k.have && now - k.seenAt > 0.3) {  // (your rider gone: a reset, another camera)
+        TrickForget();
+        k.timing = tricks::Timing{};
+    }
+    static const bool testAir = GetEnvironmentVariableA("MXCAM_TEST_TRICK_AIR", nullptr, 0) > 0;  // (tests: in the air by height alone)
+    k.airLeft = -1;
+    TestHillField();
+    double clearance = 0;
+    if (k.haveSeat && postfx::OwnRiderVelocity(k.velocity)) {
+        TrickSpeed();
+        const double u = TrickUnits();
+        if (TrickClearance(0, clearance)) {
+            k.height = clearance / u;
+            if ((!rolling || testAir) && k.height > 0.25) {
+                // (Down the way it's going until a wheel reaches the ground: a twentieth of a second at a time.)
+                double t = 0.05, last = clearance;
+                for (; t < 4.0; t += 0.05) {
+                    double c = 0;
+                    if (!TrickClearance(t, c) || c <= 0.0) {
+                        t -= 0.05 * std::min(1.0, std::max(0.0, -c / std::max(1e-6, last - c)));
+                        break;
+                    }
+                    last = c;
+                }
+                k.airLeft = t;
+            }
+        } else if (k.airFor > 0.1) {
+            k.airLeft = 10.0;  // (no heightmap: as long as it's falling freely; back as it lands)
+        }
+    }
+    // (Held a quarter of a second off the ground or a second on it, and nothing: why, for the log.)
+    static double heldFor = 0;
+    static int toldWhy = 0;
+    static bool toldThis = false;
+    if (!k.held || k.timing.going || k.timing.spent) {
+        heldFor = 0;
+        toldThis = false;
+    } else if ((heldFor += dt) > (rolling ? 1.0 : 0.25) && !toldThis && toldWhy < 30) {
+        toldThis = true;
+        ++toldWhy;
+        Log("trick: the button's held, no trick: %s (rider %s, pegs to grips %.2f, tires %s, %.2f m up, %.2f s of air left, going %.1f m/s, %.1f m/s up)",
+            !k.haveSeat ? "your rider isn't found" : !k.seat.onBike ? "your rider isn't on the bike" : rolling ? "on the ground"
+            : k.airLeft < 0 ? "too low" : "not enough air left", k.haveSeat ? "found" : "not found", k.seat.reach, rolling ? "rolling" : "off the ground",
+            k.height, k.airLeft, speed, k.velocity[1] / TrickUnits());
+    }
+    const bool went = k.timing.going;
+    tricks::Step(k.timing, dt, k.held && k.haveSeat && k.seat.onBike, k.airLeft);
+    static int told = 0;
+    if (k.timing.going != went && told < 40) {
+        ++told;
+        if (k.timing.going)
+            Log("trick: superman: %.2f m up, %.2f s of air left%s", k.height, k.airLeft, g_hillField.w > 0 ? "" : " (no heightmap: not known)");
+        else
+            Log("trick: back on the bike (%s; %.2f m up, %.2f s of air left)", k.held ? "landing" : "let go", k.height, k.airLeft);
+    }
+}
+
+// Right before a rider's draw: yours, with a trick on - its bones swapped for the trick's. True: they are.
+bool TrickRider(SkinnedProgram& skin)
+{
+    TrickState& k = g_trick;
+    if (!k.ready || !(k.held || k.timing.amount > 0.0))
+        return false;
+    const int n = skin.bones;
+    const double u = TrickUnits(), now = camera::ContentTime();
+    // This frame's pose, by its bones: each of this piece's in the same place in yours.
+    const auto Swap = [&] {
+        if (!k.posed || k.posedFrame != g_frameNumber)
+            return false;
+        int from[kMaxBones];
+        for (int b = 0; b < n; ++b) {
+            from[b] = -1;
+            for (int i = 0; i < k.bones && from[b] < 0; ++i) {
+                const int at = (b + i) % k.bones;  // (the same order, nearly always)
+                float off = 0;
+                for (int c = 0; c < 3; ++c)
+                    off += std::fabs(skin.centre[b * 3 + c] - k.centre[at * 3 + c]) + std::fabs(skin.position[b * 3 + c] - k.position[at * 3 + c]);
+                if (off < 2e-3 * u)
+                    from[b] = at;
+            }
+            if (from[b] < 0) {
+                static int told = 0;
+                if (b > 0 && told < 5) {  // (some of its bones are yours, not all: left as the game has it)
+                    ++told;
+                    Log("trick: a piece of %d bones shares only some with your rider's: not posed", n);
+                }
+                return false;
+            }
+        }
+        if (k.timing.amount <= 0.0)
+            return false;  // (yours, sat: as the game has it)
+        std::copy(skin.position, skin.position + skin.positions * 3, skin.hiddenPosition);
+        std::copy(skin.rotation, skin.rotation + skin.rotations * 9, skin.hiddenRotation);
+        for (int b = 0; b < n; ++b) {
+            std::copy(k.newPosition + from[b] * 3, k.newPosition + from[b] * 3 + 3, skin.hiddenPosition + b * 3);
+            std::copy(k.newRotation + from[b] * 9, k.newRotation + from[b] * 9 + 9, skin.hiddenRotation + b * 9);
+        }
+        UploadSkinnedVectors(skin.positionLoc, skin.positions, skin.hiddenPosition, skin.positionArb);
+        UploadSkinnedRotations(skin.rotationLoc, skin.rotations, skin.transposed, skin.hiddenRotation, skin.rotationArb);
+        skin.positionEdited = skin.rotationEdited = true;
+        g_trickDraw = 1;
+        DumpCall("^ TRICK  your rider, %.0f%% of the way into the superman", k.timing.amount * 100.0);
+        return true;
+    };
+    if (Swap())
+        return true;
+    if (k.posed && k.posedFrame == g_frameNumber)
+        return false;  // (yours is known this frame: this is another rider)
+
+    const tricks::Bones bones{ n, skin.centre, skin.position, skin.rotation, skin.transposed };
+    tricks::Skeleton s;
+    double view[16];
+    if (!tricks::Find(bones, s) || !postfx::FrameRawView(view))
+        return false;
+    // (Riders' bones are in the world, their modelview the bare view: anything else isn't one to pose.)
+    double apart = 0;
+    for (int i = 0; i < 16; ++i)
+        apart = std::max(apart, std::fabs(view[i] - skin.rawView[i]) / (i >= 12 ? 1.0 + std::fabs(view[i]) : 1.0));
+    if (apart > 1e-3) {
+        static bool told = false;
+        if (!told) {
+            told = true;
+            Log("trick: a rider drawn with a modelview that isn't the camera's (%.4f off): left as it is", apart);
+        }
+        return false;
+    }
+    // Yours: the one followed (a trick mustn't drop for a frame), or the one the chase camera keeps in its spot.
+    const float* tp = skin.position + s.torso * 3;
+    bool mine = false;
+    if (k.have) {
+        const double since = std::min(0.3, std::max(0.0, now - k.seenAt));
+        double off2 = 0;
+        for (int i = 0; i < 3; ++i) {
+            const double e = tp[i] - (k.torso[i] + k.velocity[i] * since);
+            off2 += e * e;
+        }
+        mine = std::sqrt(off2) < (0.35 + 4.0 * since) * u;
+    } else {
+        double look[3];
+        if (postfx::OwnRiderForLook(look)) {
+            const float* m = skin.rawView;
+            double d2 = 0;
+            for (int r = 0; r < 3; ++r) {
+                const double e = double(m[r]) * tp[0] + double(m[4 + r]) * tp[1] + double(m[8 + r]) * tp[2] + m[12 + r] - look[r];
+                d2 += e * e;
+            }
+            static LookPick pick;
+            mine = NearestToLook(pick, std::sqrt(d2) / u);
+        }
+    }
+    if (!mine)
+        return false;
+    tricks::Seat seat;
+    if (!tricks::FindSeat(bones, s, seat))
+        return false;
+    // (Its velocity is postfx's, read at the frame's end - zero until then: one frame, before a trick starts.)
+    k.have = k.haveSeat = true;
+    k.frame = g_frameNumber;
+    k.seenAt = now;
+    for (int i = 0; i < 3; ++i)
+        k.torso[i] = tp[i];
+    k.seat = seat;
+    k.bones = n;
+    k.transposed = skin.transposed;
+    std::copy(skin.centre, skin.centre + n * 3, k.centre);
+    std::copy(skin.position, skin.position + n * 3, k.position);
+    if (!tricks::Superman(bones, s, seat, k.timing.amount, k.newPosition, k.newRotation, k.head))
+        return false;
+    k.posed = true;
+    k.posedFrame = g_frameNumber;
+    k.posedAt = now;
+    static bool told = false;
+    if (!told && k.timing.amount > 0.5) {
+        told = true;
+        Log("trick: your rider posed (program %u, %d bones; pegs to grips %.2f upper arms' lengths, the bike's nose %.0f deg up)", g_program, n,
+            seat.reach, std::asin(std::min(1.0, std::max(-1.0, seat.forward[1]))) * 57.29578);
+    }
+    return Swap();
+}
+
+// Right before a rigid draw of the riders' program: your helmet (and what's on it), in a trick - moved with the
+// head. (Usually drawn right after the rider; before it, where the last frame's pose has got to since.)
+void TrickHelmet(const SkinnedProgram& skin, const DrawCall& draw)
+{
+    const TrickState& k = g_trick;
+    if (!k.ready || !k.posed || k.timing.amount <= 0.0 || g_frameNumber - k.posedFrame > 2 || !StaticDraw(draw))
+        return;
+    const auto mv = g_programModelview.find(g_program);
+    if (mv == g_programModelview.end() || mv->second.frame != g_frameNumber || mv->second.kind != ModelviewKind::Scene ||
+        mv->second.transposed || mv->second.location < 0 || mv->second.location != skin.modelviewLoc)
+        return;
+    const float* raw = mv->second.raw;
+    double view[16], inverse[16], rawD[16], rawInverse[16], model[16];
+    if (!postfx::FrameRawView(view) || !WatchInverse(view, inverse))
+        return;
+    for (int i = 0; i < 16; ++i)
+        rawD[i] = raw[i];
+    if (!WatchInverse(rawD, rawInverse))
+        return;
+    WatchMul(inverse, rawD, model);  // (the part -> the world)
+    const double since = k.posedFrame == g_frameNumber ? 0.0 : std::min(0.1, std::max(0.0, camera::ContentTime() - k.posedAt));
+    const double u = TrickUnits();
+    // (Nowhere near your head: most draws, told by where they're placed alone.)
+    double head[3], rough = 0;
+    for (int i = 0; i < 3; ++i) {
+        head[i] = k.head.middle[i] + k.velocity[i] * since;
+        rough += (model[12 + i] - head[i]) * (model[12 + i] - head[i]);
+    }
+    if (rough > (1.5 * u) * (1.5 * u))
+        return;
+    const DrawBounds* b = CachedBounds(draw);
+    if (!b || !b->valid)
+        return;
+    double middle[3], size = 0, off2 = 0;
+    for (int c = 0; c < 3; ++c) {
+        middle[c] = 0.5 * (static_cast<double>(b->lo[c]) + b->hi[c]);
+        const double scale = std::sqrt(model[c * 4] * model[c * 4] + model[c * 4 + 1] * model[c * 4 + 1] + model[c * 4 + 2] * model[c * 4 + 2]);
+        size = std::max(size, (static_cast<double>(b->hi[c]) - b->lo[c]) * scale / u);
+    }
+    for (int r = 0; r < 3; ++r) {
+        const double e = model[r] * middle[0] + model[4 + r] * middle[1] + model[8 + r] * middle[2] + model[12 + r] - head[r];
+        off2 += e * e;
+    }
+    static int told = 0;
+    const double off = std::sqrt(off2) / u;
+    if (size > 0.7 || off > 0.35) {
+        if (size <= 0.7 && off < 0.6 && told < 10) {
+            ++told;
+            Log("trick: a part (%d indices, %.2f m) %.2f m from your head: not taken for your helmet", draw.count, size, off);
+        }
+        return;
+    }
+    // x -> R (x - from) + to, in the world; then into the part's modelview, the game's and ours.
+    double move[16] = {}, moved[16], movedRaw[16], correction[16], uploadedD[16], movedUploaded[16];
+    for (int r = 0; r < 3; ++r) {
+        double at = k.head.to[r] + k.velocity[r] * since;
+        for (int c = 0; c < 3; ++c) {
+            move[c * 4 + r] = k.head.r[r * 3 + c];
+            at -= k.head.r[r * 3 + c] * (k.head.from[c] + k.velocity[c] * since);
+        }
+        move[12 + r] = at;
+    }
+    move[15] = 1;
+    WatchMul(move, model, moved);
+    WatchMul(view, moved, movedRaw);
+    for (int i = 0; i < 16; ++i)
+        uploadedD[i] = mv->second.uploaded[i];
+    WatchMul(uploadedD, rawInverse, correction);
+    WatchMul(correction, movedRaw, movedUploaded);
+    for (int i = 0; i < 16; ++i) {
+        g_trickHelmet.raw[i] = static_cast<GLfloat>(movedRaw[i]);
+        g_trickHelmet.uploaded[i] = static_cast<GLfloat>(movedUploaded[i]);
+    }
+    const PFN_UniformMatrix4fv upload = real_glUniformMatrix4fv ? real_glUniformMatrix4fv : real_glUniformMatrix4fvARB;
+    if (!upload)
+        return;
+    upload(mv->second.location, 1, GL_FALSE, g_trickHelmet.uploaded);
+    g_trickDraw = 2;
+    DumpCall("^ TRICK  your helmet, moved with the superman");
+    static bool toldMoved = false;
+    if (!toldMoved) {
+        toldMoved = true;
+        Log("trick: your helmet goes with it (%d indices, %.2f m across, %.2f m from your head's middle)", draw.count, size, off);
+    }
+}
+
+// Your rider's or helmet's draw in a trick, for the shadow map: what's drawn and what the game sent change
+// places, and change back (TrickCast).
+void TrickCastSwap(ProgramModelview& modelview)
+{
+    if (g_trickDraw == 1) {
+        if (SkinnedProgram* skin = FindSkinned(g_program)) {
+            std::swap_ranges(skin->position, skin->position + kMaxBones * 3, skin->hiddenPosition);
+            std::swap_ranges(skin->rotation, skin->rotation + kMaxBones * 9, skin->hiddenRotation);
+            skin->positionEdited = skin->rotationEdited = !skin->positionEdited;  // (held: these are the program's)
+        }
+    } else if (g_trickDraw == 2) {
+        std::swap_ranges(modelview.raw, modelview.raw + 16, g_trickHelmet.raw);
+        std::swap_ranges(modelview.uploaded, modelview.uploaded + 16, g_trickHelmet.uploaded);
+    }
+}
+
+// The draw's made: the helmet's modelview back as it was. (The rider's bones go back before the next draw that
+// isn't your rider's: PrepareSkinnedDraw.)
+void TrickDrawDone()
+{
+    if (g_trickDraw == 2) {
+        const auto mv = g_programModelview.find(g_program);
+        const PFN_UniformMatrix4fv upload = real_glUniformMatrix4fv ? real_glUniformMatrix4fv : real_glUniformMatrix4fvARB;
+        if (mv != g_programModelview.end() && mv->second.location >= 0 && upload)
+            upload(mv->second.location, 1, GL_FALSE, mv->second.uploaded);
+    }
+    g_trickDraw = 0;
+}
+
 // ---- Jersey flow: your rider's jersey in the wind of your speed (kFlowVertexApply) ----------------
 // Set before each skinned draw (PrepareSkinnedDraw): on for your own rider (OwnRiderDraw: the eye in its
 // head, or the one followed on your bike), off for every other draw of the program. Your speed: your
@@ -9490,13 +10025,18 @@ void ReplayCasters(CastPass pass)
     for (int cascade = 0; cascade < postfx::ShadowCascades(); ++cascade) {
     if (pass == CastPass::Kept && !(refresh & (1u << cascade)))
         continue;
+    if (pass == CastPass::Kept)
+        g_keptDrawn[cascade] = g_frameNumber;
     float cascadeProjection[16];
     postfx::UseShadowCascade(cascade, cascadeProjection);
     for (const DeferredCaster& c : g_deferredCasters) {
         if (!(c.cascades & (1u << cascade)))
             continue;
-        if (pass == CastPass::Kept ? c.moving : pass == CastPass::Moving && !c.moving && !(early && (refresh & (1u << cascade))))
+        if (pass == CastPass::Kept && (c.moving || (c.kept && !c.kept->still)))
             continue;
+        if (pass == CastPass::Moving && !c.moving && !(early && (refresh & (1u << cascade))) &&
+            (!c.kept || (g_keptDrawn[cascade] != 0 && c.kept->in[cascade] == g_keptDrawn[cascade])))
+            continue;  // (the kept map has it, and this frame's started as a copy of that)
         // (Counted once each, in the first cascade it's drawn into: the far ones are in none of the
         // near cascades.)
         const bool first = (c.cascades & ((1u << cascade) - 1)) == 0;
@@ -9611,6 +10151,8 @@ void ReplayCasters(CastPass pass)
             }
         }
         Replay(c.draw);
+        if (pass == CastPass::Kept && c.kept)
+            c.kept->in[cascade] = g_keptDrawn[cascade];
         postfx::NoteFlushIndices(cascade, c.draw.count);
     }
     }  // (each cascade)
@@ -9632,12 +10174,17 @@ void ReplayCasters(CastPass pass)
         std::sort(heavy.begin(), heavy.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
         Log("trace: shadow map this frame: %zu held-back casters, %lld indices drawn in all (cascades counted)", g_deferredCasters.size(),
             total);
-        size_t moving = 0;
-        for (const DeferredCaster& c : g_deferredCasters)
+        size_t moving = 0, coming = 0;  // (coming: scenery not in all of its cascades of the kept map yet)
+        for (const DeferredCaster& c : g_deferredCasters) {
             moving += c.moving ? 1 : 0;
-        Log("trace: shadow map: the scenery's shadows kept %s: %zu of them scenery, %zu moving (drawn every frame); cascades drawn "
+            bool all = true;
+            for (int k = 0; k < 4 && c.kept; ++k)
+                all = all && (!(c.cascades & (1u << k)) || c.kept->in[k] == g_keptDrawn[k]);
+            coming += all ? 0 : 1;
+        }
+        Log("trace: shadow map: the scenery's shadows kept %s: %zu of them scenery (%zu not all in it yet: drawn), %zu moving (drawn every frame); cascades drawn "
             "anew this frame %s%s%s%s%s", postfx::ShadowCacheOn() ? "(on)" : "(off: all drawn every frame)",
-            g_deferredCasters.size() - moving, moving, refresh & 1 ? "0" : "", refresh & 2 ? "1" : "", refresh & 4 ? "2" : "",
+            g_deferredCasters.size() - moving, coming, moving, refresh & 1 ? "0" : "", refresh & 2 ? "1" : "", refresh & 4 ? "2" : "",
             refresh & 8 ? "3" : "", early ? " (this frame's map started first: the scenery drawn into it too)" : "");
         for (size_t k = 0; k < heavy.size() && k < 10; ++k) {
             const DeferredCaster& c = g_deferredCasters[heavy[k].second];
@@ -9736,6 +10283,7 @@ void FlushShadowCasters()
         return;
     }
     ReplayCasters(postfx::ShadowCacheOn() ? CastPass::Moving : CastPass::All);
+    ForgetKeptPieces();
     if (!g_loggedShadowBatch) {
         g_loggedShadowBatch = true;
         Log("postfx: shadow map: %d objects drawn together, %d one at a time (riders, bikes, streamed geometry)",
@@ -11111,6 +11659,8 @@ bool NoteDraw(const DrawCall& draw)
 
 void DrawDone()
 {
+    if (g_trickDraw)
+        TrickDrawDone();
     if (g_untuckUnitRestore) {
         g_untuckUnitRestore = false;
         ActiveTextureReal(kUntuckAttachUnit);
@@ -11531,8 +12081,9 @@ bool EndShaderFrame()
     // changed) turns the head for the next frame. Polled while the menu is open too, for binding.
     camera::Look look = camera::Look::Ahead;
     const Config& lookCfg = GetConfig();
+    const bool trickPad = lookCfg.supermanTrick && lookCfg.trickControl != gamepad::kNone;
     if (lookCfg.controllerLook || OverlayPanelOpen() || (lookCfg.dabIndicator && dab::NeedsGamepad()) ||
-        brake::NeedsGamepad()) {
+        brake::NeedsGamepad() || trickPad) {
         gamepad::Poll();
         if (lookCfg.controllerLook) {
             const bool left = gamepad::IsDown(lookCfg.lookLeftControl);
@@ -11543,6 +12094,8 @@ bool EndShaderFrame()
         }
     }
     camera::SetLook(look);
+    if (lookCfg.supermanTrick)
+        TrickFrame(lookCfg);
     // The mod off, a look just asked for: the next frame's sky, drawn before its camera is
     // known, is to turn with it from its first frame, so a correction (none yet) is on.
     if (LookOnly(lookCfg) && look != camera::Look::Ahead && captured && !g_camera.haveCorrection) {

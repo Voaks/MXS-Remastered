@@ -1,0 +1,165 @@
+// tricks_test.cpp - the superman's pose maths (src/tricks.cpp), without the game.
+//
+// A rider stood on a bike's pegs, its hands on the grips (the stock rider's bones, a 450's pegs and grips), the
+// bike turned every which way. Checked: the trick at 0 is the game's own pose exactly; the hands end up
+// on the sides of the seat, the bones keep their lengths and nothing jumps all the way through; the body ends up behind the bike;
+// the timing is back on the bike before it lands.
+//   tricks_test            the checks
+//   tricks_test out.txt    and the bones at a few amounts (bike level, no turn), to draw them with
+// Build: cl /O2 /EHsc /std:c++17 tests\tricks_test.cpp src\tricks.cpp
+#include "../src/tricks.h"
+#include "rider_pose.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+
+using namespace mxcam;
+using namespace riderpose;
+
+namespace {
+
+int g_failed = 0;
+void Check(bool ok, const char* what, double value = 0)
+{
+    if (!ok)
+        ++g_failed;
+    printf("%s  %s (%.4f)\n", ok ? "PASS" : "FAIL", what, value);
+}
+
+}  // namespace
+
+int main(int argc, char** argv)
+{
+    const struct { const char* name; double lean; V hips; } stances[] = {
+        { "stood up", 42, { 0, 2.35, 1.15 } }, { "sat", 24, { 0, 1.85, 0.95 } }, { "over the bars", 55, { 0, 2.6, 0.75 } },
+    };
+    for (const auto& stance : stances) {
+        printf("-- %s\n", stance.name);
+        double grip = 0, length = 0, jump = 0, zero = 0, low = 1e9, back = -1e9, forwardOff = 0, same = 0;
+        for (int turn = 0; turn < 4; ++turn) {
+            const M m = turn == 0 ? Turn({ 1, 0, 0 }, 0) : turn == 1 ? Turn({ 0, 0, 1 }, 80) : turn == 2 ? Turn({ 1, 0, 0 }, 170) : Turn({ 0.3, 1, 0.2 }, 130);
+            const V move{ 400.0 * turn, 30, -900.0 * turn };
+            const Pose ride = Moved(Riding(stance.lean, stance.hips), m, move);
+            for (int transposed = 0; transposed < 2; ++transposed) {
+                Pose sent = ride;
+                if (transposed)
+                    for (int b = 0; b < 9; ++b)
+                        for (int r = 0; r < 3; ++r)
+                            for (int c = 0; c < 3; ++c)
+                                sent.r[b * 9 + r * 3 + c] = ride.r[b * 9 + c * 3 + r];
+                const tricks::Bones bones{ 9, kCentre, sent.p, sent.r, transposed != 0 };
+                tricks::Skeleton s;
+                tricks::Seat seat;
+                if (!tricks::Find(bones, s) || !tricks::FindSeat(bones, s, seat) || !seat.onBike) {
+                    Check(false, "the rider is found on its bike", seat.reach);
+                    continue;
+                }
+                const V f{ seat.forward[0], seat.forward[1], seat.forward[2] }, f0 = m * V{ 0, 0, -1 };
+                forwardOff = std::max(forwardOff, std::acos(std::min(1.0, Dot(f, f0))) * 57.2958);
+                Pose last{};
+                for (int step = 0; step <= 200; ++step) {
+                    Pose out{};
+                    tricks::HeadMove head;
+                    tricks::Superman(bones, s, seat, step / 200.0, out.p, out.r, head);
+                    if (transposed)
+                        for (int b = 0; b < 9; ++b)
+                            for (int r = 0; r < 3; ++r)
+                                for (int c = r + 1; c < 3; ++c)
+                                    std::swap(out.r[b * 9 + r * 3 + c], out.r[b * 9 + c * 3 + r]);
+                    if (step == 0)
+                        for (int k = 0; k < 81; ++k)
+                            zero = std::max(zero, double(std::fabs(out.r[k] - ride.r[k])) + (k < 27 ? std::fabs(out.p[k] - ride.p[k]) : 0.0));
+                    for (int i = 0; i < 2; ++i) {
+                        if (step == 200)  // (the seat's side where it is on the bike, turned and moved with it)
+                            grip = std::max(grip, Len(Palm(out, i) - (m * V{ i ? 0.36 : -0.36, 1.15, 1.4 } + move)));
+                        if (step > 0)
+                            jump = std::max(jump, Len(Palm(out, i) - Palm(last, i)));
+                        // (Each joint carried by the bone above it where the bone below has it.)
+                        length = std::max(length, Len(Carry(out, 2 + i, C(i)) - V{ out.p[i * 3], out.p[i * 3 + 1], out.p[i * 3 + 2] }));
+                        length = std::max(length, Len(Carry(out, 6 + i, C(4 + i)) - V{ out.p[12 + i * 3], out.p[13 + i * 3], out.p[14 + i * 3] }));
+                        length = std::max(length, Len(Carry(out, 8, C(2 + i)) - V{ out.p[6 + i * 3], out.p[7 + i * 3], out.p[8 + i * 3] }));
+                        length = std::max(length, Len(Carry(out, 8, C(6 + i)) - V{ out.p[18 + i * 3], out.p[19 + i * 3], out.p[20 + i * 3] }));
+                        if (step > 0)
+                            jump = std::max(jump, std::max(Len(Sole(out, i) - Sole(last, i)), Len(V{ out.p[i * 3], out.p[i * 3 + 1], out.p[i * 3 + 2] } - V{ last.p[i * 3], last.p[i * 3 + 1], last.p[i * 3 + 2] })));
+                        if (step == 200) {
+                            const V up = m * V{ 0, 1, 0 }, g{ seat.grips[0], seat.grips[1], seat.grips[2] };
+                            low = std::min(low, Dot(Sole(out, i) - g, up));
+                            back = std::max(back, Dot(Sole(out, i) - g, f0));
+                        }
+                    }
+                    if (step == 200 && !transposed)
+                        same = Dot(V{ out.p[24], out.p[25], out.p[26] } - V{ seat.grips[0], seat.grips[1], seat.grips[2] }, f0);
+                    last = out;
+                }
+            }
+        }
+        Check(zero < 1e-5, "at 0 it's the game's own pose", zero);
+        Check(grip < 0.25, "the hands end up on the seat's sides (ft off)", grip);
+        Check(length < 0.01, "the bones keep their lengths (ft)", length);
+        Check(jump < 0.15, "nothing jumps (ft a 200th of the way)", jump);
+        Check(low > 0.8, "the feet end up over the bars (ft)", low);
+        Check(back < -5.0, "and well behind them (ft)", back);
+        Check(same < -2.8, "the hips behind them (ft)", same);
+        Check(forwardOff < 12.0, "the bike's forward, from hands and feet (deg off)", forwardOff);
+    }
+
+    printf("-- the timing\n");
+    // Held the whole jump: out, and sat again before it lands, whatever the jump.
+    for (double air : { 0.6, 0.9, 1.4, 2.5 }) {
+        tricks::Timing t;
+        double most = 0, end = 1;
+        for (double now = 0; now < air; now += 1.0 / 120) {
+            most = std::max(most, tricks::Step(t, 1.0 / 120, true, air - now));
+            if (air - now < 0.06)
+                end = std::min(end, t.amount);
+        }
+        Check(end <= 0.001, "sat again before landing", end);
+        Check(air < tricks::kLeastAir ? most == 0 : most > 0.3, air < 0.75 ? "not on a short hop" : "out on a jump", most);
+    }
+    {
+        tricks::Timing t;
+        for (int i = 0; i < 80; ++i)
+            tricks::Step(t, 1.0 / 120, true, 5);
+        Check(t.amount > 0.999, "all the way out, held", t.amount);
+        for (int i = 0; i < 80; ++i)
+            tricks::Step(t, 1.0 / 120, false, 5);
+        Check(t.amount < 0.001, "let go: back", t.amount);
+        for (int i = 0; i < 80; ++i)
+            tricks::Step(t, 1.0 / 120, true, 5);
+        for (int i = 0; i < 80; ++i)
+            tricks::Step(t, 1.0 / 120, true, -1);
+        Check(t.amount < 0.001, "landed early: back", t.amount);
+        for (int i = 0; i < 80; ++i)
+            tricks::Step(t, 1.0 / 120, true, 5);
+        Check(t.amount < 0.001, "still held from the last jump: not again", t.amount);
+    }
+
+    if (argc > 1) {
+        FILE* f = nullptr;
+        if (fopen_s(&f, argv[1], "w") != 0 || !f)
+            return 1;
+        const Pose ride = Riding(stances[0].lean, stances[0].hips);
+        const tricks::Bones bones{ 9, kCentre, ride.p, ride.r, false };
+        tricks::Skeleton s;
+        tricks::Seat seat;
+        tricks::Find(bones, s);
+        tricks::FindSeat(bones, s, seat);
+        for (double a : { 0.1, 0.3, 0.4, 0.5, 0.7, 1.0 }) {
+            Pose out{};
+            tricks::HeadMove head;
+            tricks::Superman(bones, s, seat, a, out.p, out.r, head);
+            fprintf(f, "%g", a);
+            for (float v : out.p) fprintf(f, " %g", v);
+            for (float v : out.r) fprintf(f, " %g", v);
+            for (double v : head.r) fprintf(f, " %g", v);
+            for (double v : head.from) fprintf(f, " %g", v);
+            for (double v : head.to) fprintf(f, " %g", v);
+            fprintf(f, "\n");
+        }
+        fclose(f);
+    }
+    printf(g_failed ? "%d check(s) FAILED\n" : "All checks passed\n", g_failed);
+    return g_failed ? 1 : 0;
+}
