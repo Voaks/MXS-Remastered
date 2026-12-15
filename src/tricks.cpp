@@ -25,6 +25,8 @@ V3 Unit(V3 a, V3 otherwise = { 0, 1, 0 })
 V3 Mix(V3 a, V3 b, double t) { return a + (b - a) * t; }
 double Clamp01(double t) { return std::min(1.0, std::max(0.0, t)); }
 double Smooth(double t) { t = Clamp01(t); return t * t * (3.0 - 2.0 * t); }
+// Up from 0 at a to 1 halfway and back to 0 at b, easing at both ends.
+double Swell(double t, double a, double b) { const double s = std::sin(kPi * Clamp01((t - a) / (b - a))); return s * s; }
 
 // A rotation by its columns: where x, y and z go.
 struct M3 { V3 x{ 1, 0, 0 }, y{ 0, 1, 0 }, z{ 0, 0, 1 }; };
@@ -192,7 +194,8 @@ bool FindSeat(const Bones& b, const Skeleton& s, Seat& out)
     return true;
 }
 
-bool Superman(const Bones& b, const Skeleton& s, const Seat& seat, double amount, float* position, float* rotation, HeadMove& head)
+bool Superman(const Bones& b, const Skeleton& s, const Seat& seat, double amount, double home, double seconds,
+              float* position, float* rotation, HeadMove& head)
 {
     head = HeadMove{};
     std::copy(b.position, b.position + b.count * 3, position);
@@ -206,7 +209,21 @@ bool Superman(const Bones& b, const Skeleton& s, const Seat& seat, double amount
     const double arm = rest.arm, fore = kPalmPastElbow * arm, full = arm + fore;
     // The hands go from the bars to the seat one after the other, the body leaves the bike with them; the legs trail
     // it out, and lead it back down.
-    const double body = Smooth((amount - 0.05) / 0.95), legs = Smooth((amount - 0.12) / 0.88);
+    // (Both ways on one curve, the way back looked stiff: everything set off and stopped together. Back, they go one
+    // after another, as a rider does it: the knees tuck and lead, the hips swing in over the seat, the chest comes
+    // up last, a hand at a time reaches for the bars with the shoulder behind it; the boots find the pegs and the
+    // knees take it up, a dip and a rise.)
+    home = Smooth(home);
+    const double body = Smooth((amount - 0.05) / 0.95), body0 = Smooth(amount / 0.25);
+    const double turnIn = body + (Smooth(amount / 0.86) - body) * home;  // (the torso's turn: behind the hips, back)
+    const double legsOut = Smooth((amount - 0.12) / 0.88), legs = legsOut + (Smooth((amount - 0.20) / 0.80) - legsOut) * home;
+    // Out there the legs aren't held still: the left one higher, both swung up a little as they get there, then a
+    // slow scissor kick, the knees a moment behind; the hips give with it. (Degrees.)
+    const double loose = legs * legs, beat = 2.0 * kPi * 0.95;
+    const double whip = 6.0 * std::cos(beat * (seconds - 0.85)), kick = 5.0 * std::sin(beat * (seconds - 0.62)),
+                 kneeKick = 9.0 * std::sin(beat * (seconds - 0.62) - 0.9), roll = 3.5 * std::sin(beat * (seconds - 0.62) - 0.4);
+    const double onPegs = home * (1.0 - Smooth((amount - 0.10) / 0.26));   // the boots on the pegs again
+    const double dip = home * Swell(amount, 0.0, 0.42), twist = home * Swell(amount, 0.12, 0.92);
     const auto Back = [&](double degrees) {  // a direction behind the bike, this much above level (the bike's)
         const double a = degrees * kPi / 180.0;
         return forward * -std::cos(a) + up * std::sin(a);
@@ -218,10 +235,10 @@ bool Superman(const Bones& b, const Skeleton& s, const Seat& seat, double amount
     double hold[2];  // how far to the seat each is
     for (int i = 0; i < 2; ++i) {
         const double side = i ? 1.0 : -1.0;
-        hold[i] = Smooth((amount - (i ? 0.16 : 0.04)) / 0.46);
+        hold[i] = Smooth((amount - (i ? 0.12 + 0.06 * home : 0.02)) / 0.62);
         palmWas[i] = Carried(b, s.elbow[i], rest.palm[i]);
         palm[i] = Mix(palmWas[i], seatMid + across * (side * kSeatOut * arm), hold[i]) +
-                  (across * (side * 0.55) + up * 0.45) * (std::sin(kPi * hold[i]) * arm);
+                  (across * (side * 0.55) + up * 0.45) * (std::sin(kPi * hold[i]) * arm * (1.0 + 0.25 * home));
     }
 
     // ---- The torso: from the shoulders back, near level, chest down, the arms up and back from the seat.
@@ -234,9 +251,13 @@ bool Superman(const Bones& b, const Skeleton& s, const Seat& seat, double amount
     const double sideways = kSeatOut * arm - half, reach = std::sqrt(std::max(0.2 * full * full, 0.96 * 0.96 * full * full - sideways * sideways));
     const V3 shoulders = seatMid + Back(42.0) * reach;
     const V3 hipsTarget = shoulders - torsoTarget * (shouldersC - torsoC);
-    const M3 newTorsoR = Between(torsoR, torsoTarget, body);
+    // (Back: the shoulder of the hand that goes first ahead, the chest up past how it rides and down again.)
+    const M3 newTorsoR = Turn(up, 13.0 * kPi / 180.0 * twist) * Turn(forward, 7.0 * kPi / 180.0 * twist) *
+                         Turn(across, home * kPi / 180.0 * (9.0 * Swell(amount, 0.10, 0.60) - 7.0 * Swell(amount, 0.0, 0.34))) *
+                         Turn(forward, roll * loose * kPi / 180.0) * Between(torsoR, torsoTarget, turnIn);
     // (On the way: up over the seat before it's back, so it clears it.)
-    V3 newTorsoT = Mix(torsoT, hipsTarget, body) + up * (std::sin(kPi * body) * 0.45 * arm);
+    V3 newTorsoT = Mix(torsoT, hipsTarget, body) + up * (std::sin(kPi * body) * (0.45 + 0.15 * home) * arm) -
+                  up * (0.42 * arm * dip) - forward * (0.10 * arm * dip) - across * (0.16 * arm * twist);
 
     // The body no further off than the arms reach.
     const auto Shoulder = [&](int i) { return newTorsoR * (At(b.centre, s.shoulder[i]) - torsoC) + newTorsoT; };
@@ -244,6 +265,18 @@ bool Superman(const Bones& b, const Skeleton& s, const Seat& seat, double amount
     double most[2];
     for (int i = 0; i < 2; ++i)
         most[i] = std::max(0.985 * full, std::min(1.1 * full, (1.0 - body) * Length(palmWas[i] - At(b.position, s.shoulder[i]))));
+    // (First gently, from well before an arm's straight - a fifth of it: brought up short at its very end it was
+    // a jolt through the whole body, and the arm snapped straight. Then what's left, if anything.)
+    {
+        const double give = 0.2 * full * body0;
+        V3 pull;
+        for (int i = 0; i < 2 && give > 1e-6; ++i) {
+            const V3 to = palm[i] - Shoulder(i);
+            const double away = Length(to), over = std::min(2.0 * give, std::max(0.0, away - (most[i] - give)));
+            pull = pull + Unit(to) * (over * over / (4.0 * give) + std::max(0.0, away - (most[i] + give)));
+        }
+        newTorsoT = newTorsoT + pull;
+    }
     for (int pass = 0; pass < 12; ++pass)
         for (int i = 0; i < 2; ++i) {
             const V3 to = palm[i] - Shoulder(i);
@@ -306,19 +339,48 @@ bool Superman(const Bones& b, const Skeleton& s, const Seat& seat, double amount
         const M3 thighWas = toTorso * RotationOf(b, thigh), shinWas = Transpose(RotationOf(b, thigh)) * RotationOf(b, shin);
         // (In the torso's own axes, x across and z out of the back: the leg swung back, and apart.)
         const double apart = (6.0 + 20.0 * std::sin(kPi * legs)) * kPi / 180.0;  // (wider on the way: clear of the seat)
-        const M3 thighOut = Turn({ 0, 0, 1 }, side * apart) * Turn({ 1, 0, 0 }, -26.0 * kPi / 180.0);
-        const M3 shinOut = Turn({ 1, 0, 0 }, -(i ? 30.0 : 40.0) * kPi / 180.0);
-        const M3 thighR = newTorsoR * Between(thighWas, thighOut, legs);
-        const M3 shinR = thighR * Between(shinWas, shinOut, legs);
+        const M3 thighOut = Turn({ 0, 0, 1 }, side * apart) * Turn({ 1, 0, 0 }, -(26.0 + loose * (whip - side * (9.0 + kick))) * kPi / 180.0);
+        const M3 shinOut = Turn({ 1, 0, 0 }, -((i ? 26.0 : 44.0) - loose * side * kneeKick) * kPi / 180.0);
+        // (Back: the knees drawn up under the body on the way, one a little ahead of the other.)
+        const double tuck = home * Swell(amount, i ? 0.22 : 0.16, i ? 1.0 : 0.94) * kPi / 180.0;
+        M3 thighR = newTorsoR * Turn({ 1, 0, 0 }, 30.0 * tuck) * Between(thighWas, thighOut, legs);
+        M3 shinR = thighR * Turn({ 1, 0, 0 }, -42.0 * tuck) * Between(shinWas, shinOut, legs);
         const V3 hipSlip = At(b.position, thigh) - (torsoR * (thighC - torsoC) + torsoT);
         const V3 newHip = newTorsoR * (thighC - torsoC) + newTorsoT + newTorsoR * (toTorso * hipSlip) * (1.0 - legs);
+        V3 newKnee = thighR * (shinC - thighC) + newHip;
+        if (onPegs > 0.0) {
+            // The boot to its peg, the knee bent as much as that takes, on the side the game has it: the hips can
+            // still move over it.
+            const V3 hipWas = At(b.position, thigh), kneeWas = At(b.position, shin), peg = Carried(b, shin, rest.sole[i]);
+            const V3 boot = Mix(shinR * (rest.sole[i] - shinC) + newKnee, peg, onPegs);
+            const double upperLeg = Length(kneeWas - hipWas), lowerLeg = Length(peg - kneeWas), longest = upperLeg + lowerLeg;
+            const V3 line = boot - newHip, along = Unit(line);
+            // (Never quite straight: eased off from a tenth before it, as the arms are.)
+            double d = Length(line);
+            const double give = 0.05 * longest, most1 = std::max(0.99 * longest, std::min(longest, Length(peg - hipWas)));
+            const double over = std::min(2.0 * give, std::max(0.0, d - (most1 - give)));
+            d = std::min(d, 0.9999 * longest) - (d >= most1 + give ? d - most1 : over * over / (4.0 * give)) * Smooth(amount / 0.1);
+            d = std::min(0.9999 * longest, std::max(std::fabs(upperLeg - lowerLeg) * 1.01, d));
+            const double a = (d * d + upperLeg * upperLeg - lowerLeg * lowerLeg) / (2.0 * d);
+            const double h = std::sqrt(std::max(0.0, upperLeg * upperLeg - a * a));
+            const V3 wasAlong = Unit(peg - hipWas);
+            const V3 wasBend = Unit((kneeWas - hipWas) - wasAlong * Dot(kneeWas - hipWas, wasAlong), forward);
+            const V3 bend = Unit(wasBend - along * Dot(wasBend, along), forward);
+            const V3 knee = newHip + along * a + bend * h, ankle = newHip + along * d;
+            const M3 thighPeg = TurnTo(kneeWas - hipWas, knee - newHip) * RotationOf(b, thigh);
+            const M3 shinPeg = TurnTo(peg - kneeWas, ankle - knee) * RotationOf(b, shin);
+            thighR = Between(thighR, thighPeg, onPegs);
+            shinR = Between(shinR, shinPeg, onPegs);
+            newKnee = thighR * (shinC - thighC) + newHip;
+        }
         Store(thigh, thighR, newHip);
-        Store(shin, shinR, thighR * (shinC - thighC) + newHip);
+        Store(shin, shinR, newKnee);
     }
 
     // ---- The head: it goes with the neck, and looks on ahead as it was - only part of the body's turn.
     const V3 neckWas = torsoR * (rest.neck - torsoC) + torsoT, neckNow = newTorsoR * (rest.neck - torsoC) + newTorsoT;
-    const M3 turned = Part(newTorsoR * Transpose(torsoR), 0.3);
+    // (Back: a look down at the bars as the hands go to them.)
+    const M3 turned = Turn(across, -9.0 * kPi / 180.0 * home * Swell(amount, 0.08, 0.80)) * Part(newTorsoR * Transpose(torsoR), 0.3);
     const double r[9] = { turned.x.x, turned.y.x, turned.z.x, turned.x.y, turned.y.y, turned.z.y, turned.x.z, turned.y.z, turned.z.z };
     std::copy(r, r + 9, head.r);
     Put(neckWas, head.from);
@@ -332,21 +394,39 @@ double Step(Timing& t, double dt, bool held, double airLeft)
     dt = std::min(0.1, std::max(0.0, dt));
     if (!held)
         t.spent = false;
-    const double backBy = t.amount * kBackSeconds + kLandSpare;  // (from here, sat again in time for the landing)
+    // (From here, sat again in time for the landing: the way back, and getting going on it.)
+    const double backSeconds = kBackSeconds * t.pace;
+    const double backBy = t.amount * backSeconds + kLandSpare + 0.5 * kTurnSeconds + std::max(0.0, t.rate) * kTurnSeconds * backSeconds;
     if (t.going) {
-        if (!held || airLeft <= backBy + dt)
+        // (Let go over halfway out, it's finished first: turned back just short of it looked cut off.)
+        if ((!held && (t.amount < 0.55 || t.amount >= 1.0)) || airLeft <= backBy + dt)
             t.going = false;
     } else if (held && !t.spent && airLeft > kLeastAir) {
         t.going = true;
         t.spent = true;
+        // (Time for all of it, and a moment held out; on a shorter jump each part that much quicker.)
+        t.pace = std::min(1.0, std::max(kLeastPace, (airLeft - kLandSpare) / (kOutSeconds + kBackSeconds + 0.15)));
     }
-    if (t.going)
-        t.amount = std::min(1.0, t.amount + dt / kOutSeconds);
-    else {
-        // (The landing sooner than seen - a hill in the way: back all the quicker.)
-        const double left = std::max(0.08, airLeft - kLandSpare * 0.5);
-        const double rate = airLeft < backBy ? std::max(1.0 / kBackSeconds, t.amount / left) : 1.0 / kBackSeconds;
-        t.amount = std::max(0.0, t.amount - dt * rate);
+    // How fast it should be going; and it gets there over kTurnSeconds, not at once.
+    double wanted = 1.0 / (kOutSeconds * t.pace), change = 1.3 / (kOutSeconds * kTurnSeconds);
+    if (!t.going) {
+        // (Let go with time to spare: the whole of kBackSeconds. The landing sooner than seen - a hill in the way:
+        // back all the quicker.)
+        const double left = std::max(0.06, airLeft - kLandSpare * 0.6), needed = t.amount / left;
+        wanted = -std::max(1.0 / kBackSeconds, needed);
+        if (needed > 1.4 / backSeconds)
+            change = 80.0;
+    }
+    t.seconds += dt;
+    t.home = t.going ? std::max(0.0, t.home - dt / 0.25) : std::min(1.0, t.home + dt / 0.25);
+    t.rate += std::min(change * dt, std::max(-change * dt, wanted - t.rate));
+    t.amount += t.rate * dt;
+    if (t.amount <= 0.0 || t.amount >= 1.0) {  // (there: every part of the body has eased to a stop by then)
+        t.amount = t.amount <= 0.0 ? 0.0 : 1.0;
+        if ((t.amount > 0.0) == (t.rate > 0.0))
+            t.rate = 0;
+        if (t.amount <= 0.0)
+            t.home = t.seconds = 0;
     }
     return t.amount;
 }

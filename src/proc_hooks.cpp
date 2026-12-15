@@ -8303,7 +8303,7 @@ bool TrickRider(SkinnedProgram& skin)
     k.transposed = skin.transposed;
     std::copy(skin.centre, skin.centre + n * 3, k.centre);
     std::copy(skin.position, skin.position + n * 3, k.position);
-    if (!tricks::Superman(bones, s, seat, k.timing.amount, k.newPosition, k.newRotation, k.head))
+    if (!tricks::Superman(bones, s, seat, k.timing.amount, k.timing.home, k.timing.seconds, k.newPosition, k.newRotation, k.head))
         return false;
     k.posed = true;
     k.posedFrame = g_frameNumber;

@@ -42,7 +42,9 @@ int main(int argc, char** argv)
             const M m = turn == 0 ? Turn({ 1, 0, 0 }, 0) : turn == 1 ? Turn({ 0, 0, 1 }, 80) : turn == 2 ? Turn({ 1, 0, 0 }, 170) : Turn({ 0.3, 1, 0.2 }, 130);
             const V move{ 400.0 * turn, 30, -900.0 * turn };
             const Pose ride = Moved(Riding(stance.lean, stance.hips), m, move);
-            for (int transposed = 0; transposed < 2; ++transposed) {
+            for (int way = 0; way < 4; ++way) {  // (the game's two layouts, out and back)
+                const int transposed = way % 2;
+                const double home = way / 2;
                 Pose sent = ride;
                 if (transposed)
                     for (int b = 0; b < 9; ++b)
@@ -62,7 +64,7 @@ int main(int argc, char** argv)
                 for (int step = 0; step <= 200; ++step) {
                     Pose out{};
                     tricks::HeadMove head;
-                    tricks::Superman(bones, s, seat, step / 200.0, out.p, out.r, head);
+                    tricks::Superman(bones, s, seat, step / 200.0, home, 0.8, out.p, out.r, head);
                     if (transposed)
                         for (int b = 0; b < 9; ++b)
                             for (int r = 0; r < 3; ++r)
@@ -89,7 +91,7 @@ int main(int argc, char** argv)
                             back = std::max(back, Dot(Sole(out, i) - g, f0));
                         }
                     }
-                    if (step == 200 && !transposed)
+                    if (step == 200 && way == 0)
                         same = Dot(V{ out.p[24], out.p[25], out.p[26] } - V{ seat.grips[0], seat.grips[1], seat.grips[2] }, f0);
                     last = out;
                 }
@@ -120,20 +122,66 @@ int main(int argc, char** argv)
     }
     {
         tricks::Timing t;
-        for (int i = 0; i < 80; ++i)
+        for (int i = 0; i < 150; ++i)
             tricks::Step(t, 1.0 / 120, true, 5);
         Check(t.amount > 0.999, "all the way out, held", t.amount);
-        for (int i = 0; i < 80; ++i)
+        for (int i = 0; i < 150; ++i)
             tricks::Step(t, 1.0 / 120, false, 5);
         Check(t.amount < 0.001, "let go: back", t.amount);
-        for (int i = 0; i < 80; ++i)
+        for (int i = 0; i < 150; ++i)
             tricks::Step(t, 1.0 / 120, true, 5);
-        for (int i = 0; i < 80; ++i)
+        for (int i = 0; i < 150; ++i)
             tricks::Step(t, 1.0 / 120, true, -1);
         Check(t.amount < 0.001, "landed early: back", t.amount);
-        for (int i = 0; i < 80; ++i)
+        for (int i = 0; i < 150; ++i)
             tricks::Step(t, 1.0 / 120, true, 5);
         Check(t.amount < 0.001, "still held from the last jump: not again", t.amount);
+    }
+
+    // Smooth: on jumps like the user's, nothing jolts, snaps round or rushes - let go at any moment, or held.
+    {
+        const Pose ride = Riding(stances[0].lean, stances[0].hips);
+        const tricks::Bones bones{ 9, kCentre, ride.p, ride.r, false };
+        tricks::Skeleton s;
+        tricks::Seat seat;
+        tricks::Find(bones, s);
+        tricks::FindSeat(bones, s, seat);
+        double fast = 0, jolt = 0, spin = 0, late = 0;
+        const double dt = 1.0 / 240;
+        for (double air : { 2.0, 2.5 })
+            for (double let = 0.15; let < 2.6; let += 0.15) {
+                tricks::Timing t;
+                V before[2][5] = {};
+                Pose last{};
+                int n = 0;
+                for (double now = 0; now < air; now += dt, ++n) {
+                    tricks::Step(t, dt, now < let, air - now);
+                    Pose o{};
+                    tricks::HeadMove head;
+                    tricks::Superman(bones, s, seat, t.amount, t.home, t.seconds, o.p, o.r, head);
+                    const V at[5] = { Palm(o, 0), Palm(o, 1), V{ o.p[24], o.p[25], o.p[26] }, Sole(o, 0), Sole(o, 1) };
+                    for (int k = 0; k < 5; ++k) {
+                        if (n > 0)
+                            fast = std::max(fast, Len(at[k] - before[0][k]) / dt);
+                        if (n > 1)
+                            jolt = std::max(jolt, Len(at[k] - before[0][k] * 2 + before[1][k]) / (dt * dt));
+                        before[1][k] = before[0][k];
+                        before[0][k] = at[k];
+                    }
+                    for (int b = 0; b < 9 && n > 0; ++b) {
+                        double trace = 0;
+                        for (int k = 0; k < 9; ++k)
+                            trace += double(o.r[b * 9 + k]) * last.r[b * 9 + k];
+                        spin = std::max(spin, std::acos(std::min(1.0, (trace - 1) / 2)) * 57.2958 / dt);
+                    }
+                    last = o;
+                }
+                late = std::max(late, t.amount);
+            }
+        Check(fast < 26, "no part of the rider rushes (ft/s)", fast);
+        Check(jolt < 400, "nothing jolts (ft/s^2)", jolt);
+        Check(spin < 500, "no limb snaps round (deg/s)", spin);
+        Check(late < 0.001, "home before landing, let go whenever", late);
     }
 
     if (argc > 1) {
@@ -149,7 +197,7 @@ int main(int argc, char** argv)
         for (double a : { 0.1, 0.3, 0.4, 0.5, 0.7, 1.0 }) {
             Pose out{};
             tricks::HeadMove head;
-            tricks::Superman(bones, s, seat, a, out.p, out.r, head);
+            tricks::Superman(bones, s, seat, a, 0.0, 0.8, out.p, out.r, head);
             fprintf(f, "%g", a);
             for (float v : out.p) fprintf(f, " %g", v);
             for (float v : out.r) fprintf(f, " %g", v);

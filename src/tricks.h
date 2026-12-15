@@ -43,19 +43,27 @@ struct HeadMove {
 };
 
 // The superman (a seat grab): hands on the sides of the seat's back, the body out behind the bike, boots high. amount 0 (the game's own pose, exactly)
-// to 1. position and rotation: count x 3 and count x 9, in the game's layout.
-bool Superman(const Bones& bones, const Skeleton& s, const Seat& seat, double amount, float* position, float* rotation,
-              HeadMove& head);
+// to 1. home: 0 on the way out, 1 on the way back, which moves in a way of its own (the parts of the body one after
+// another). seconds: since the trick began (the legs kick a little while they're out). position and rotation: count x 3 and count x 9, in the game's layout.
+bool Superman(const Bones& bones, const Skeleton& s, const Seat& seat, double amount, double home, double seconds,
+              float* position, float* rotation, HeadMove& head);
 
 // How far into the trick, stepped once a frame. held: the trick's button. airLeft: seconds until the bike lands
 // (negative: not in the air). Only starts with time for it, and is back on the bike before landing, held or not.
 struct Timing {
-    double amount = 0;      // 0..1, straight in time (Superman eases it)
+    double amount = 0;      // 0..1 (Superman eases each part of the body over its own stretch of it)
+    double rate = 0;        // how fast it's changing (a second): never changed at once, so turning back halfway is smooth
+    double pace = 1;        // this trick's times against the ones below: less on a jump too short for them
+    double home = 0;        // 0..1: on the way back (Superman's home), going over to it as it turns back
+    double seconds = 0;     // since it began (Superman's seconds)
     bool   going = false;   // swinging out or held out (false: on the way back, or sat)
     bool   spent = false;   // the button's press used up: let go before another
 };
-constexpr double kOutSeconds  = 0.60;   // swinging out
-constexpr double kBackSeconds = 0.50;   // and back
+// (0.60 and 0.50 at first: "a little too fast, especially when the rider returns to the seat".)
+constexpr double kOutSeconds  = 0.80;   // swinging out
+constexpr double kBackSeconds = 1.00;   // and back
+constexpr double kLeastPace   = 0.62;   // on a short jump, at most this much quicker
+constexpr double kTurnSeconds = 0.16;   // from standing still to full speed
 constexpr double kLandSpare   = 0.12;   // sat again this long before the wheels touch
 constexpr double kLeastAir    = 0.85;   // no trick started with less air than this left
 double Step(Timing& t, double dt, bool held, double airLeft);
