@@ -2250,6 +2250,7 @@ struct Wheel {
     unsigned long long lateralKey = 0;  // the part lateral was learnt for (another part: another offset)
     double lateralWeight = 0;           // seconds of it learnt upright
     bool   lateralFromBike = false;     // learnt from your bike measured precisely (first person)
+    double lateralOff = 0;              // seconds upright on end it's been far from what's learnt
     Vec3   axleRef[2];        // the axle seen from your bike / your rider: kept through dropouts
     bool   haveAxle[2] = { false, false };
     double missing = 0;       // seconds its part hasn't been seen
@@ -2476,6 +2477,8 @@ void LearnJoints(const double torsoWorld[16], const Vec3 shoulder[2], const Vec3
 bool   g_riderThisFrame = false;  // FindOwnRider ran this frame
 double g_riderTime = -1;          // when it last ran
 
+bool   g_badBones = false;        // this frame: a rider's bones weren't numbers (NoteBadBones)
+
 void FindOwnRider(double dt)
 {
     OwnRider& r = g_rider;
@@ -2569,6 +2572,8 @@ void FindOwnRider(double dt)
                 pick = atSpot;
             }
         }
+        if (pick < 0 && r.haveLast && g_badBones)
+            return;  // (yours is the one that came broken this frame: not another rider for it)
         if (pick < 0) {
             const Vec3 ahead = Normalize(EyeToWorld(g_frame.raw, Vec3{ 0, 0, -1 }));
             double straightest = -1.0;
@@ -2594,6 +2599,14 @@ void FindOwnRider(double dt)
         }
     }
     const Vec3 position = sum / n;
+    // (Never anything but a number kept: the speed is a running average, and one bad frame stayed in it till the
+    // game was started again - the superman trick stopped working, the roost and the tires' sounds lost you.)
+    if (n == 0 || !std::isfinite(position.x + position.y + position.z))
+        return;
+    if (!std::isfinite(r.velocity.x + r.velocity.y + r.velocity.z))
+        r.velocity = Vec3{};
+    if (!std::isfinite(r.last.x + r.last.y + r.last.z))
+        r.haveLast = false;
     {
         const SkeletonRecord& rec = g_skeletons[best];
         double world[16];
@@ -3569,19 +3582,48 @@ void UpdateWheels(double now, double dt)
             // a corner your rider hangs off the inside, and following the hips there moved the trail
             // to the inside and had it wobble with the rider's body. Once learnt it barely moves.
             if (w.lateralKey != w.trackKey) {
+                // (Another copy of the same wheel - each is drawn twice, by two programs, and after a crash the
+                // other one is often taken: turning about the same point, its offset is the same.)
+                bool same = false;
+                for (int k = 0; k < 192 && !same && w.haveLateral; ++k) {
+                    const PartTrack& c = g_partTracks[k];
+                    same = c.used && c.seenNow && c.key == w.lateralKey && c.localWeight > 1.5 && c.localAxis >= 0 &&
+                           Dot(c.axes[c.localAxis], axis) > 0.9998 &&
+                           Length(TransformPoint(c.world, c.axleLocal) - point) < 0.03 * g_unitsPerMetre;
+                }
                 w.lateralKey = w.trackKey;
-                w.haveLateral = false;
-                w.lateralWeight = 0;
-                w.lateralFromBike = false;
+                if (!same) {
+                    w.haveLateral = false;
+                    w.lateralWeight = 0;
+                    w.lateralFromBike = false;
+                }
+                w.lateralOff = 0;
             }
             const double lateral = Dot(g_rider.hips - point, axis);
             const bool upright = std::fabs(Dot(axis, worldUp)) < 0.12;  // leaned under 7 degrees
             if (!w.haveLateral) {
                 w.lateral = lateral;
                 w.haveLateral = true;
-            } else if (!w.lateralFromBike && upright && std::fabs(lateral - w.lateral) < 0.25 * g_unitsPerMetre) {
-                w.lateral += (lateral - w.lateral) * (w.lateralWeight < 3.0 ? 0.03 : 0.003);
-                w.lateralWeight += dt;
+            } else if (upright && (!w.lateralFromBike || g_bikeNow.how != 0)) {
+                // (A wheel found again while you hung off your bike, or lay by it, started from your hips there:
+                // over 25 cm off it was never put right, and the trail ran beside your bike for good. So the first
+                // second upright takes any offset, and a second on end far from what's learnt learns it again.)
+                const bool close = std::fabs(lateral - w.lateral) < 0.25 * g_unitsPerMetre;
+                w.lateralOff = close ? 0.0 : w.lateralOff + dt;
+                if (w.lateralOff > 1.0) {
+                    w.lateralOff = 0;
+                    w.lateralWeight = 0;
+                    w.lateralFromBike = false;
+                    if (g_wheelLogLines < kWheelLogLinesMax) {
+                        ++g_wheelLogLines;
+                        Log("postfx: tire marks: your %s wheel was %.2f m beside your bike's middle: put back on it", i ? "front" : "rear",
+                            std::fabs(lateral - w.lateral) / g_unitsPerMetre);
+                    }
+                }
+                if (!w.lateralFromBike && (close || w.lateralWeight < 1.0)) {
+                    w.lateral += (lateral - w.lateral) * (w.lateralWeight < 3.0 ? 0.03 : 0.003);
+                    w.lateralWeight += dt;
+                }
             }
             w.axle = point + axis * w.lateral;
             // The wheel's own up: across its axle, toward the sky (it leans with the bike).
@@ -10449,6 +10491,8 @@ void NoteRiderPoint(const float* centres, const float* positions, const float* r
     g_riderPoints.push_back(r);
 }
 
+void NoteBadBones() { g_badBones = true; }
+
 void NoteSkeleton(unsigned program, const float* centres, const float* positions, const float* rotations, bool transposed,
                   int bones, const float modelview[16], unsigned texture)
 {
@@ -11109,6 +11153,7 @@ void FrameEnd(bool apply)
         }
     }
     g_frame = Frame{};
+    g_badBones = false;
     g_skeletons.clear();
     g_skeletonIndex.clear();
     g_riderPoints.clear();

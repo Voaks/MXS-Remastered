@@ -188,6 +188,8 @@ double       g_rawYaw = 0, g_rawPitch = 0;  // the game's camera as last seen (G
 bool         g_haveRaw = false;
 bool         g_armed = false;          // a reset lately: a replay may be starting
 bool         g_recordingGrows = false;
+bool         g_standingDown = false;   // riding in the game's 3rd person view (SetStandingDown), and since when
+double       g_standingSince = 0;
 std::chrono::steady_clock::time_point g_resetAt;
 constexpr double kPlaybackWindow = 20.0;  // seconds after a reset its replay camera is taken for a replay's
 Detection    g_lookDetect;  // the same, for LooksLikeReplay() (the first person mod off)
@@ -688,7 +690,15 @@ Mode Update(const double view[16], double contentTime, double correction[16], do
     if (g_armed && std::chrono::duration<double>(std::chrono::steady_clock::now() - g_resetAt).count() > kPlaybackWindow)
         g_armed = false;
     const bool mayPlay = g_armed && !g_recordingGrows;
-    if (!d.active && d.signatureTime >= kEnterSeconds && (g_watching || g_followingOther || GetConfig().enabled || mayPlay)) {
+    // (With the first person mod on as well: riding in the game's 3rd person view, its camera came to the replay's
+    // angle a moment and the ride was taken for a replay till the next reset - no superman trick, your wheels not
+    // learnt. A ride's recording grows, a replay's doesn't; without one, a replay's camera has its angle from the
+    // start, not seconds into your 3rd person view.)
+    const bool riding = g_recordingGrows || (g_standingDown && contentTime - g_standingSince > kEnterSeconds + 1.0);
+    const bool unknown = GetConfig().enabled && !riding;
+    if (d.active && g_recordingGrows && !g_watching && !g_followingOther)
+        Stop("the game is recording your ride");
+    if (!d.active && d.signatureTime >= kEnterSeconds && (g_watching || g_followingOther || unknown || mayPlay)) {
         if (g_first.active)
             StopFirst("the game's 3rd person replay camera");
         d.active = true;
@@ -914,6 +924,13 @@ void NoteGameReset()
     g_playback = false;
     g_armed = true;
     g_resetAt = std::chrono::steady_clock::now();
+}
+
+void SetStandingDown(bool down, double contentTime)
+{
+    if (down && !g_standingDown)
+        g_standingSince = contentTime;
+    g_standingDown = down;
 }
 
 void SetRecordingGrows(bool grows)

@@ -92,6 +92,9 @@ bool FollowedRider(double world[3]);
 // game is playing a replay - watched, the replay cameras on it - until the next reset or the recording grows.
 void NoteGameReset();
 void SetRecordingGrows(bool grows);
+// Once a frame: whether the first person mod stands down for the game's 3rd person view while you ride (its
+// camera can come to the replay camera's angle: that's no replay).
+void SetStandingDown(bool down, double contentTime);
 
 // Whether the riders' skeletons and heads are wanted (ObserveSkeleton, ObserveModelview): in a replay
 // of the game's 3rd person camera, or watching with the replay cameras on.

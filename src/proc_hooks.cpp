@@ -1101,6 +1101,7 @@ const GLfloat* CorrectModelview(GLuint program, GLint location, GLsizei count, G
         // (Tests: MXCAM_TEST_WATCHING - watching, without a recording to tell it by.)
         static const bool testWatching = GetEnvironmentVariableA("MXCAM_TEST_WATCHING", nullptr, 0) > 0;
         replay::SetRecordingGrows(gamelog::RecordingGrows());  // (a replay the game plays: it writes no recording)
+        replay::SetStandingDown(StandsDown(cfg), camera::ContentTime());
         replay::SetWatching(testWatching || gamertags::Watching());
         replay::SetFollowingOther(testWatching || postfx::FollowingOtherRider());
         if (cfg.replayCameras || cfg.replayThirdLock || cfg.enabled || cfg.replayControls)
@@ -2630,8 +2631,28 @@ void PrepareSkinnedDraw(const DrawCall& draw)
     if (!skin || skin->centreLoc < 0 || skin->positionLoc < 0 || skin->rotationLoc < 0)
         return;
     const int bones = skin->bones;
-    const bool complete = bones > 0 && bones <= kMaxBones && skin->centres >= bones &&
-                          skin->positions >= bones && skin->rotations >= bones && skin->haveView;
+    bool complete = bones > 0 && bones <= kMaxBones && skin->centres >= bones &&
+                    skin->positions >= bones && skin->rotations >= bones && skin->haveView;
+    // (Now and then the game sends a bone that isn't a number, for a frame: nothing's learnt from that draw.)
+    if (complete) {
+        float sum = 0;  // (one that isn't makes all of it not one)
+        for (int i = 0; i < bones * 3; ++i)
+            sum += skin->position[i] * 0.0f;
+        for (int i = 0; i < bones * 9; ++i)
+            sum += skin->rotation[i] * 0.0f;
+        for (int i = 0; i < 16; ++i)
+            sum += static_cast<float>(skin->rawView[i]) * 0.0f;
+        if (!(sum == 0.0f)) {
+            complete = false;
+            postfx::NoteBadBones();
+            static int told = 0;
+            if (told < 10) {
+                ++told;
+                Log("riders: the game sent bones that aren't numbers (program %u, %d bones, the first at %.1f %.1f %.1f): that draw left alone",
+                    g_program, bones, skin->position[0], skin->position[1], skin->position[2]);
+            }
+        }
+    }
     SetArmFade(*skin, complete);
     SetJerseyFlow(*skin, complete, draw);
     if (bones == 0 && skin->haveView) {  // a rigid draw: one bone at its origin (the headlight, tire marks)
@@ -8147,6 +8168,8 @@ void TrickFrame(const Config& cfg)
     double clearance = 0;
     if (k.haveSeat && postfx::OwnRiderVelocity(k.velocity)) {
         TrickSpeed();
+        if (!std::isfinite(k.velocity[0] + k.velocity[1] + k.velocity[2]))
+            k.velocity[0] = k.velocity[1] = k.velocity[2] = 0;  // (never followed by that: it'd be lost)
         const double u = TrickUnits();
         if (TrickClearance(0, clearance)) {
             k.height = clearance / u;
@@ -8185,7 +8208,7 @@ void TrickFrame(const Config& cfg)
     const bool went = k.timing.going;
     tricks::Step(k.timing, dt, k.held && k.haveSeat && k.seat.onBike, k.airLeft);
     static int told = 0;
-    if (k.timing.going != went && told < 40) {
+    if (k.timing.going != went && told < 300) {
         ++told;
         if (k.timing.going)
             Log("trick: superman: %.2f m up, %.2f s of air left%s", k.height, k.airLeft, g_hillField.w > 0 ? "" : " (no heightmap: not known)");

@@ -34,6 +34,8 @@ bool OverrideLight(const float* value, int count, int components, float* out);
 // it). A rigid draw of a skinned program comes as one bone at its origin. Your own rider is the
 // one nearest the camera; the bones under it that keep turning are your bike's wheels.
 // (texture: what's bound for it, 0 not known.)
+// A skinned draw this frame whose bones weren't numbers, not noted: your rider may be the one missing.
+void NoteBadBones();
 void NoteSkeleton(unsigned program, const float* centres, const float* positions, const float* rotations, bool transposed,
                   int bones, const float modelview[16], unsigned texture = 0);
 

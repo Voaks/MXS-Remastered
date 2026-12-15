@@ -26,6 +26,7 @@
 //               while each piece is drawn, go out behind the bike in the air and are the game's again before it lands
 //               (MXCAM_TEST_TRICK_FIRST=1: the first person mod on, two seconds in your rider's head first, as a player
 //               who switches: the bike the mod followed there mustn't keep you on the ground.)
+//               (MXCAM_TEST_REPLAY_ANGLE=1 with it: the chase camera at the replay camera's angle: not taken for a replay.)
 //     hilltilt  third person up a 30 degree climb, the chase camera's look fixed: Hill tilt turns it up (the
 //               horizon lower; MXCAM_TEST_HILL=0 for the setting off, MXCAM_TEST_HILL_HORIZON its row to beat)
 //               (MXCAM_TEST_HILL_GROUND=1: the mod given a heightmap with the slope in it - the tilt then starts as the hill
@@ -545,7 +546,7 @@ int main(int argc, char** argv)
         settings = std::string(getenv("MXCAM_TEST_TRICK_FIRST") ? "[General]\nEnabled=1\n" : "[General]\nEnabled=0\n") +
                    base.replace(base.find("Shadows=0"), 9, "Shadows=1\nShadowMap=1\nTireMarks=1\nSupermanTrick=1").replace(base.find("TireMarks=0"), 11, "");
         SetEnvironmentVariableA("MXCAM_TEST_HILL_GROUND", "2");
-        SetEnvironmentVariableA("MXCAM_TEST_TRICK_HELD", "0.2");
+        SetEnvironmentVariableA("MXCAM_TEST_TRICK_HELD", getenv("MXCAM_TEST_BAD_BONES") ? "1.25" : "0.2");  // (bad bones: pressed after them)
     } else if (mode == "hilltilt")  // third person up a 30 degree climb: the chase camera tilted up (MXCAM_TEST_HILL: the setting)
         settings = base + "[Camera]\nHillTilt=" + (getenv("MXCAM_TEST_HILL") ? getenv("MXCAM_TEST_HILL") : "1") + "\n";
     else if (mode == "motion")  // the helmet cam off: its smoothing would take most of the turning out
@@ -1427,7 +1428,10 @@ int main(int argc, char** argv)
             if (first && trickTime < 2.2f)
                 MakeView(0.0f, 6.3f, -39.0f * trickTime - 0.9f, 12.0f, 0.0f, view);
             else
-                MakeView(0.0f - 12.0f * -std::sin(yaw), 7.5f + high, -39.0f * trickTime + 12.0f * std::cos(yaw), 12.0f, yaw * 57.29578f, view);
+                // (MXCAM_TEST_REPLAY_ANGLE, with TRICK_FIRST: the chase camera at the replay camera's angle from just after
+                // the takeoff: it's no replay, and the trick goes on.)
+                MakeView(0.0f - 12.0f * -std::sin(yaw), 7.5f + high, -39.0f * trickTime + 12.0f * std::cos(yaw),
+                         getenv("MXCAM_TEST_REPLAY_ANGLE") && trickTime > kTakeOff + 0.2f ? 26.565f : 12.0f, yaw * 57.29578f, view);
         }
         if (roostRun) {  // the last frame 1.3 s in: your bike still in view, its roost trailing behind it
             LARGE_INTEGER count;
@@ -1592,6 +1596,9 @@ int main(int argc, char** argv)
         // shadowride: the rider far off to the side all along.
         // shadowpass: a rider along the far side of a row of blocks 10 units apart, right to the end and away
         // (a unit a frame: ~18 m/s at 60 frames a second), the blocks' shadows toward the camera.
+        // (MXCAM_TEST_HITCH=ms: that long a hitch every 30 frames, before the scene's drawn.)
+        if (shadowPass && getenv("MXCAM_TEST_HITCH") && frameIndex % 30 == 29)
+            Sleep(static_cast<DWORD>(atoi(getenv("MXCAM_TEST_HITCH"))));
         if (shadowPass && rider) {
             const float facing[9] = { 0, 0, 1,  0, 1, 0,  -1, 0, 0 };
             Rider(facing, shadowRide ? -400.0f : -130.0f + frameIndex, 2.9f, -56.0f, 3.2808f);
@@ -1632,6 +1639,16 @@ int main(int argc, char** argv)
                     std::copy(ride.p + from * 3, ride.p + from * 3 + 3, p + i * 3);
                     std::copy(ride.r + from * 9, ride.r + from * 9 + 9, r + i * 9);
                 }
+                // (MXCAM_TEST_BAD_BONES: one frame before the jump with a bone that isn't a number, as the game
+                // now and then sends: your speed must not be lost for good - the trick was, till a restart.)
+                static const bool badBones = getenv("MXCAM_TEST_BAD_BONES") != nullptr;
+                static int badFrame = -1;
+                if (badBones && badFrame < 0 && trickTime > 0.7f * kTakeOff)
+                    badFrame = frameIndex;
+                if (badFrame == frameIndex)
+                    for (int i = 0; i < 9; ++i)
+                        if ((i + b) % 9 == 1)
+                            p[i * 3 + 1] = std::nanf("");
                 UseBike(b == 8 ? rubberTex : steelTex);
                 gl.UniformMatrix4fv(bMv, 1, GL_FALSE, view);
                 gl.Uniform1f(bRestScale, 1.0f);
@@ -1747,7 +1764,10 @@ int main(int argc, char** argv)
             // draw of the rider's program on its torso bone, drawn for the first 1.4 s only (in first
             // person the game doesn't draw it).
             const float bob = rearHidden ? 0.15f * u * std::sin(elapsed * 9.0f) : 0.0f;
-            Rider(facingX, x0 + 0.85f * u, 0.9f * u + lift + bob, -4.5f * u, u, rearHidden && elapsed < 1.4f);
+            // (MXCAM_TEST_HIPS_OFF: hung 37 cm off the side while the wheels are found, then back on the bike: the
+            // trail must come back under it - it ran beside the bike for good.)
+            static const bool hipsOff = getenv("MXCAM_TEST_HIPS_OFF") != nullptr;
+            Rider(facingX, x0 + 0.85f * u, 0.9f * u + lift + bob, (hipsOff && elapsed < 0.9f ? -4.13f : -4.5f) * u, u, rearHidden && elapsed < 1.4f);
             if (riderDirtTest) {  // (your helmet - drawn before your rider, as the game may - and your rider's leg)
                 Helmet(x0 + 0.85f * u, 0.9f * u + lift + bob, -4.5f * u, u, arrays[16], 12);
                 Gear(facingX, x0 + 0.85f * u, 0.9f * u + lift + bob, -4.5f * u, u, arrays[14]);

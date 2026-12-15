@@ -99,6 +99,9 @@ constexpr double kPalmPastElbow = 1.31, kSoleUnderKnee = 1.83, kNeckOverShoulder
 constexpr double kBarsAheadDeg = 25.0;
 // Where the hands take the seat, from the pegs (a 450's, in the same lengths): either side of its back half, just
 // under its top edge - 1.7 ft up, 0.95 ft back, 0.36 ft out from the middle.
+// How much wider each leg goes round the bike (degrees at the hip; the boot's last way to its peg in arms' lengths).
+// Measured on that 450's own panels and exhaust with the rider's mesh: no part of a leg in the bike.
+constexpr double kRoundOut = 12.0, kRoundBackRight = 24.0, kRoundBackLeft = 8.0, kBootRight = 0.45, kBootLeft = 0.2;
 constexpr double kSeatUp = 1.86, kSeatBack = 1.06, kSeatOut = 0.40;
 
 struct Rest {
@@ -252,12 +255,12 @@ bool Superman(const Bones& b, const Skeleton& s, const Seat& seat, double amount
     const V3 shoulders = seatMid + Back(42.0) * reach;
     const V3 hipsTarget = shoulders - torsoTarget * (shouldersC - torsoC);
     // (Back: the shoulder of the hand that goes first ahead, the chest up past how it rides and down again.)
-    const M3 newTorsoR = Turn(up, 13.0 * kPi / 180.0 * twist) * Turn(forward, 7.0 * kPi / 180.0 * twist) *
+    const M3 newTorsoR = Turn(up, 13.0 * kPi / 180.0 * twist) * Turn(forward, 3.0 * kPi / 180.0 * twist) *
                          Turn(across, home * kPi / 180.0 * (9.0 * Swell(amount, 0.10, 0.60) - 7.0 * Swell(amount, 0.0, 0.34))) *
                          Turn(forward, roll * loose * kPi / 180.0) * Between(torsoR, torsoTarget, turnIn);
     // (On the way: up over the seat before it's back, so it clears it.)
     V3 newTorsoT = Mix(torsoT, hipsTarget, body) + up * (std::sin(kPi * body) * (0.45 + 0.15 * home) * arm) -
-                  up * (0.42 * arm * dip) - forward * (0.10 * arm * dip) - across * (0.16 * arm * twist);
+                  up * (0.42 * arm * dip) - forward * (0.10 * arm * dip) - across * (0.06 * arm * twist);
 
     // The body no further off than the arms reach.
     const auto Shoulder = [&](int i) { return newTorsoR * (At(b.centre, s.shoulder[i]) - torsoC) + newTorsoT; };
@@ -338,12 +341,16 @@ bool Superman(const Bones& b, const Skeleton& s, const Seat& seat, double amount
         const M3 toTorso = Transpose(torsoR);
         const M3 thighWas = toTorso * RotationOf(b, thigh), shinWas = Transpose(RotationOf(b, thigh)) * RotationOf(b, shin);
         // (In the torso's own axes, x across and z out of the back: the leg swung back, and apart.)
-        const double apart = (6.0 + 20.0 * std::sin(kPi * legs)) * kPi / 180.0;  // (wider on the way: clear of the seat)
+        // (Wider on the way: round the seat, the side panels and the exhaust. Back, the right one more: the body's
+        // twist brings that hip in, and the leg went through the bike.)
+        const double round = (1.0 - home) * kRoundOut * Swell(amount, 0.04, 0.60) +
+                             home * (i ? kRoundBackRight : kRoundBackLeft) * Swell(amount, 0.0, 0.66);
+        const double apart = (6.0 + 20.0 * std::sin(kPi * legs)) * kPi / 180.0;
         const M3 thighOut = Turn({ 0, 0, 1 }, side * apart) * Turn({ 1, 0, 0 }, -(26.0 + loose * (whip - side * (9.0 + kick))) * kPi / 180.0);
         const M3 shinOut = Turn({ 1, 0, 0 }, -((i ? 26.0 : 44.0) - loose * side * kneeKick) * kPi / 180.0);
         // (Back: the knees drawn up under the body on the way, one a little ahead of the other.)
         const double tuck = home * Swell(amount, i ? 0.22 : 0.16, i ? 1.0 : 0.94) * kPi / 180.0;
-        M3 thighR = newTorsoR * Turn({ 1, 0, 0 }, 30.0 * tuck) * Between(thighWas, thighOut, legs);
+        M3 thighR = Turn(forward, -side * round * kPi / 180.0) * newTorsoR * Turn({ 1, 0, 0 }, 30.0 * tuck) * Between(thighWas, thighOut, legs);
         M3 shinR = thighR * Turn({ 1, 0, 0 }, -42.0 * tuck) * Between(shinWas, shinOut, legs);
         const V3 hipSlip = At(b.position, thigh) - (torsoR * (thighC - torsoC) + torsoT);
         const V3 newHip = newTorsoR * (thighC - torsoC) + newTorsoT + newTorsoR * (toTorso * hipSlip) * (1.0 - legs);
@@ -352,7 +359,8 @@ bool Superman(const Bones& b, const Skeleton& s, const Seat& seat, double amount
             // The boot to its peg, the knee bent as much as that takes, on the side the game has it: the hips can
             // still move over it.
             const V3 hipWas = At(b.position, thigh), kneeWas = At(b.position, shin), peg = Carried(b, shin, rest.sole[i]);
-            const V3 boot = Mix(shinR * (rest.sole[i] - shinC) + newKnee, peg, onPegs);
+            const V3 boot = Mix(shinR * (rest.sole[i] - shinC) + newKnee, peg, onPegs) +
+                            across * (side * home * (i ? kBootRight : kBootLeft) * arm * Swell(amount, 0.0, 0.44));
             const double upperLeg = Length(kneeWas - hipWas), lowerLeg = Length(peg - kneeWas), longest = upperLeg + lowerLeg;
             const V3 line = boot - newHip, along = Unit(line);
             // (Never quite straight: eased off from a tenth before it, as the arms are.)
