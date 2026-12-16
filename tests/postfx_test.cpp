@@ -592,6 +592,10 @@ int main(int argc, char** argv)
                    base.replace(base.find("Shadows=0"), 9, "Shadows=1\nShadowMap=1\nTireMarks=1\nSupermanTrick=1").replace(base.find("TireMarks=0"), 11, "");
         SetEnvironmentVariableA("MXCAM_TEST_HILL_GROUND", "2");
         SetEnvironmentVariableA("MXCAM_TEST_TRICK_HELD", getenv("MXCAM_TEST_BAD_BONES") ? "1.25" : "0.2");  // (bad bones: pressed after them)
+        if (getenv("MXCAM_TEST_NAC")) {  // (the nac-nac instead, on two jumps: a leg each)
+            settings.replace(settings.find("SupermanTrick=1"), 15, "NacNacTrick=1");
+            SetEnvironmentVariableA("MXCAM_TEST_TRICK_LETGO", "2.85");
+        }
         if (getenv("MXCAM_TEST_TEAR_AT"))  // (a tear-off asked for as well, so many seconds in: in the middle of the trick there's none)
             settings.replace(settings.find("SupermanTrick=1"), 15, "SupermanTrick=1\nTearOff=1");
     } else if (mode == "tearoff") {
@@ -1425,13 +1429,17 @@ int main(int argc, char** argv)
     float lastX0 = 0.0f;  // (bikedirt: where your bike stood at the end)
     bool sawIntruder = false;  // (bikedirt: another bike's part against yours was drawn)
     // superman: how far your rider's hips are from where the game has them, frame by frame.
-    struct TrickSample { float t, height, hips, hands, helmetBack, right, fingers, fingersLeft; };
+    struct TrickSample { float t, height, hips, hands, helmetBack, right, fingers, fingersLeft, over, stays; };
     GLuint skinned = 0, gloveArray = 0;  // (tearoff: your rider's left glove, MXCAM_TEST_GLOVE its pose)
     const bool tearOff = mode == "tearoff", trickScene = mode == "superman" || tearOff, inHead = tearOff && getenv("MXCAM_TEST_TEAR_FIRST");
     std::vector<std::pair<float, int>> skySpots;  // (tearoff: when, and how much of the sky is dirtied)
     std::vector<TrickSample> trickSamples;
     GLuint limbArrays[11] = {};
     const float kUpFeet = 23.0f, kGravityFeet = 32.185f, kTakeOff = tearOff ? 1.6f : getenv("MXCAM_TEST_TRICK_FIRST") ? 3.4f : 1.2f, kAir = 2.0f * kUpFeet / kGravityFeet;
+    // (MXCAM_TEST_NAC: a second jump, right after the first.)
+    const bool nacScene = mode == "superman" && getenv("MXCAM_TEST_NAC");
+    const float kJumps = nacScene ? 2.0f : 1.0f, kJumpEvery = kAir + 0.5f;
+    const auto InAir = [&](float t) { return t - kTakeOff - (nacScene && t - kTakeOff >= kJumpEvery ? kJumpEvery : 0.0f); };
     if (trickScene) {
         frames = 100000;
         gl.GenVertexArrays(11, limbArrays);
@@ -1508,9 +1516,9 @@ int main(int argc, char** argv)
             LARGE_INTEGER count;
             QueryPerformanceCounter(&count);
             trickTime = static_cast<float>(double(count.QuadPart - runStart.QuadPart) / double(frequency.QuadPart));
-            if (trickTime > kTakeOff + kAir + 0.6f)
+            if (trickTime > kTakeOff + (kJumps - 1.0f) * kJumpEvery + kAir + 0.6f)
                 frames = frameIndex + 1;
-            const float yaw = 0.9f, air = trickTime - kTakeOff;
+            const float yaw = 0.9f, air = InAir(trickTime);
             const float high = !tearOff && air > 0 && air < kAir ? kUpFeet * air - 0.5f * kGravityFeet * air * air : 0.0f;
             // (MXCAM_TEST_TRICK_FIRST: the first person mod on, in your rider's head to begin with.)
             static const bool first = getenv("MXCAM_TEST_TRICK_FIRST") != nullptr;
@@ -1709,7 +1717,7 @@ int main(int argc, char** argv)
             using namespace riderpose;
             using PFN_GetUniformfv = void(APIENTRY*)(GLuint, GLint, GLfloat*);
             static const auto getUniform = reinterpret_cast<PFN_GetUniformfv>(p_wglGetProcAddress("glGetUniformfv"));
-            const float air = trickTime - kTakeOff;
+            const float air = InAir(trickTime);
             const float high = !tearOff && air > 0 && air < kAir ? kUpFeet * air - 0.5f * kGravityFeet * air * air : 0.0f;
             const V at{ 0.0, 1.8 + high, -39.0 * trickTime };
             const Pose ride = Moved(Riding(42, { 0, 2.35, 1.15 }), Turn({ 1, 0, 0 }, 0), at);
@@ -1719,7 +1727,8 @@ int main(int argc, char** argv)
             gl.UniformMatrix4fv(bMv, 1, GL_FALSE, mv);
             gl.BindVertexArray(limbArrays[10]);
             p_glDrawElements(GL_TRIANGLES, 36, GL_UNSIGNED_SHORT, nullptr);
-            TrickSample s{ trickTime, high, 0, 0, 0, 0, 0, 0 };
+            TrickSample s{ trickTime, high, 0, 0, 0, 0, 0, 0, 0, 0 };
+            float bootX[2] = {}, bootOff[2] = {};
             for (int b = 0; b < 9; ++b) {  // (a piece a bone, with all the bones in an order of its own, that one first)
                 float c[27], p[27], r[81];
                 for (int i = 0; i < 9; ++i) {
@@ -1759,6 +1768,15 @@ int main(int argc, char** argv)
                     s.hips = static_cast<float>(Apart(C(8)));
                 if (b < 2)
                     s.hands = (std::max)(s.hands, static_cast<float>(Apart(C(b) + V{ b ? 1.18 : -1.18, 0, 0 })));
+                if (b == 4 || b == 5) {  // (a boot: where it is across the bike)
+                    const V d = V{ 0, -1.65, 0 };
+                    bootX[b - 4] = static_cast<float>(m[0] * d.x + m[3] * d.y + m[6] * d.z + t[0] - at.x);
+                    bootOff[b - 4] = static_cast<float>(Apart(C(b) + d));
+                    if (b == 5) {
+                        s.over = bootOff[0] > bootOff[1] ? bootX[0] : bootX[1];
+                        s.stays = (std::min)(bootOff[0], bootOff[1]);
+                    }
+                }
                 if (b == 1)
                     s.right = static_cast<float>(Apart(C(b) + V{ 1.18, 0, 0 }));
                 gl.Uniform1i(bCount, 0);
@@ -3919,7 +3937,7 @@ int main(int argc, char** argv)
         float ground = 0, most = 0, hands = 0, landing = 0, helmet = 0, jump = 0, first = -1, home = -1;
         for (size_t i = 0; i < trickSamples.size(); ++i) {
             const TrickSample& s = trickSamples[i];
-            const float air = s.t - kTakeOff;
+            const float air = InAir(s.t);
             if (air < 0 || air > kAir)
                 ground = (std::max)(ground, s.hips);
             if (air > kAir - 0.05f)
@@ -3938,9 +3956,20 @@ int main(int argc, char** argv)
         printf("    superman: %zu frames, %.2f s of air; the hips move up to %.2f ft (fastest %.1f ft/s), out from %.2f s, home at %.2f s; "
                "the hands %.3f ft\n", trickSamples.size(), kAir, most, jump, first, home, hands);
         Check(ground < 1e-3f, "superman: on the ground your rider is as the game has it, the button held or not");
-        Check(most > 1.5f, "superman: in the air your rider swings out");
+        Check(most > (nacScene ? 0.2f : 1.5f), "superman: in the air your rider swings out");
         Check(landing < 1e-3f && home > 0, "superman: back on the bike before it lands");
-        Check(hands > 1.5f, "superman: the hands leave the bars for the seat");
+        if (nacScene) {
+            float reached[2] = {}, off = 0;  // (each jump's: the boot that went over, how far across the bike; and the other one, left on its peg)
+            for (const TrickSample& s : trickSamples) {
+                const int jumpNow = s.t - kTakeOff >= kJumpEvery ? 1 : 0;
+                reached[jumpNow] = std::fabs(s.over) > std::fabs(reached[jumpNow]) ? s.over : reached[jumpNow];
+                off = (std::max)(off, s.stays);
+            }
+            printf("    nac-nac: the boots' furthest across: %.2f ft on the first jump, %.2f on the second; the other boot %.4f\n", reached[0], reached[1], off);
+            Check(reached[0] < -1.5f && reached[1] > 1.5f, "nac-nac: the right leg over to the left, then the left leg over to the right");
+            Check(off < 0.03f, "nac-nac: the other boot stays on its peg");
+        }
+        Check(nacScene ? hands < 0.03f : hands > 1.5f, nacScene ? "nac-nac: the hands stay on the bars" : "superman: the hands leave the bars for the seat");
         Check(helmet < 1e-4f, "superman: the helmet's modelview is the game's again after it");
     } else if (tearOff) {
         float before = 0, most = 0, after = 0, others = 0, helmet = 0, hips = 0;

@@ -893,7 +893,7 @@ void TestHillField()
             f.heights[static_cast<size_t>(j) * f.w + i] = static_cast<float>(z < -6.8 ? (-6.8 - z) * 0.57735 : 0.0);
         }
 }
-bool HillTiltWantsHeights() { return (GetConfig().hillTilt > 0.0 || GetConfig().supermanTrick || GetConfig().tearOff) && !g_hillField.tried; }  // (and the tricks')
+bool HillTiltWantsHeights() { return (GetConfig().hillTilt > 0.0 || GetConfig().AirTricks() || GetConfig().tearOff) && !g_hillField.tried; }  // (and the tricks')
 void HillTiltNewTrack() { g_hillField = HillField{}; }
 bool HillGroundAt(double x, double z, double& y)
 {
@@ -2665,7 +2665,7 @@ void PrepareSkinnedDraw(const DrawCall& draw)
         static const GLfloat zero[3] = { 0, 0, 0 }, identity[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
         postfx::NoteSkeleton(g_program, zero, zero, identity, false, 1, skin->rawView);
     }
-    if (bones == 0 && skin->haveView && (GetConfig().supermanTrick || GetConfig().tearOff))
+    if (bones == 0 && skin->haveView && (GetConfig().AirTricks() || GetConfig().tearOff))
         TrickHelmet(*skin, draw);
     if (complete && bones == 2 && GetConfig().racingFlags)  // (a flagger's flag?)
         NoteFlagDraw(*skin, draw);
@@ -2681,7 +2681,7 @@ void PrepareSkinnedDraw(const DrawCall& draw)
                              skin->rawView, g_boundTextures[0]);
 
     const Config& cfg = GetConfig();
-    if (complete && (cfg.supermanTrick || cfg.tearOff) && TrickRider(*skin)) {
+    if (complete && (cfg.AirTricks() || cfg.tearOff) && TrickRider(*skin)) {
         SetFingers(*skin, draw);
         return;
     }  // (your rider, in the middle of a trick: drawn with the trick's bones)
@@ -8068,13 +8068,15 @@ bool OwnHelmetDraw(const DrawCall& draw)
     return apart <= reach;
 }
 
-// ---- Tricks: your rider's superman (Config::supermanTrick, tricks.h) -------------------------------
+// ---- Tricks: your rider's superman and nac-nac (Config::supermanTrick, nacTrick; tricks.h) ----------
 // While the trick's button is held in the air, your own rider's draws get the trick's bones instead of the
 // game's, as Hide torso & head does - the game's own are kept (SkinnedProgram::position), and everything that
 // finds and follows your rider goes on reading those. Its helmet, a rigid draw of its own, has its modelview
 // moved to match, that draw alone. Third person, riding; the shadow is the pose's. Nothing reaches the game.
 struct TrickState {
-    bool           held = false;       // the button
+    bool           held = false;       // the button (the trick's that is on, or next)
+    bool           nac = false;        // that one's the nac-nac (else the superman): changes only sat on the bike
+    double         nacSide = -1;       // the leg that goes over: 1 the right, -1 the left - the other one each time, the right first
     bool           ready = false;      // third person, riding: a trick can be done this frame
     double         airLeft = -1;       // seconds till the wheels touch (negative: on the ground)
     double         height = 0;         // the lower wheel over the ground (m; for the trace)
@@ -8336,13 +8338,25 @@ void TrickFrame(const Config& cfg)
         char text[16] = "";
         return GetEnvironmentVariableA("MXCAM_TEST_TRICK_HELD", text, sizeof text) > 0 ? atof(text) : -1.0;
     }();
+    static const double testLetGo = [] {  // (MXCAM_TEST_TRICK_LETGO: let go of for a moment that many seconds in)
+        char text[16] = "";
+        return GetEnvironmentVariableA("MXCAM_TEST_TRICK_LETGO", text, sizeof text) > 0 ? atof(text) : 1e9;
+    }();
     static const double began = now;
-    const bool key = cfg.trickKey > 0 && cfg.trickKey < 256 && GameHasFocus() && (GetAsyncKeyState(cfg.trickKey) & 0x8000) != 0;
-    const bool pad = cfg.trickControl != gamepad::kNone && gamepad::IsDown(cfg.trickControl);
+    const auto Held = [&](bool on, int keyCode, int control) {
+        const bool key = keyCode > 0 && keyCode < 256 && GameHasFocus() && (GetAsyncKeyState(keyCode) & 0x8000) != 0;
+        const bool pad = control != gamepad::kNone && gamepad::IsDown(control);
+        return on && !TearWanted() && (((key || pad) && !OverlayPanelOpen()) || (testHeld >= 0 && now - began >= testHeld && !(now - began >= testLetGo && now - began < testLetGo + 0.2)));
+    };
     TearFrame(cfg, now, dt);
-    k.held = cfg.supermanTrick && !TearWanted() && (((key || pad) && !OverlayPanelOpen()) || (testHeld >= 0 && now - began >= testHeld));
+    const bool superman = Held(cfg.supermanTrick, cfg.trickKey, cfg.trickControl), nac = Held(cfg.nacTrick, cfg.nacKey, cfg.nacControl);
+    if (k.timing.amount <= 0.0 && !k.timing.going && !(k.nac ? nac : superman) && (superman || nac)) {  // (the other one's button)
+        k.nac = nac;
+        k.timing.spent = false;
+    }
+    k.held = k.nac ? nac : superman;
     const bool before = k.ready;
-    k.ready = cfg.supermanTrick && !(cfg.enabled && !StandsDown(cfg)) && postfx::ThirdPersonCamera() && replay::Current() == replay::Mode::Off &&
+    k.ready = cfg.AirTricks() && !(cfg.enabled && !StandsDown(cfg)) && postfx::ThirdPersonCamera() && replay::Current() == replay::Mode::Off &&
               !replay::Watching() && !gamertags::Watching();
     if (!k.ready) {
         if (before) {
@@ -8412,13 +8426,15 @@ void TrickFrame(const Config& cfg)
             : k.airLeft < 0 ? "too low" : "not enough air left", k.haveSeat ? "found" : "not found", k.seat.reach, rolling ? "rolling" : "off the ground",
             k.height, k.airLeft, speed, k.velocity[1] / TrickUnits());
     }
-    const bool went = k.timing.going;
+    const bool went = k.timing.going, sat = k.timing.amount <= 0.0;
     tricks::Step(k.timing, dt, k.held && k.haveSeat && k.seat.onBike, k.airLeft);
+    if (k.nac && k.timing.going && !went && sat)
+        k.nacSide = -k.nacSide;
     static int told = 0;
     if (k.timing.going != went && told < 300) {
         ++told;
         if (k.timing.going)
-            Log("trick: superman: %.2f m up, %.2f s of air left%s", k.height, k.airLeft, g_hillField.w > 0 ? "" : " (no heightmap: not known)");
+            Log("trick: %s: %.2f m up, %.2f s of air left%s", !k.nac ? "superman" : k.nacSide > 0 ? "nac-nac, the right leg over" : "nac-nac, the left leg over", k.height, k.airLeft, g_hillField.w > 0 ? "" : " (no heightmap: not known)");
         else
             Log("trick: back on the bike (%s; %.2f m up, %.2f s of air left)", k.held ? "landing" : "let go", k.height, k.airLeft);
     }
@@ -8489,7 +8505,7 @@ bool TrickRider(SkinnedProgram& skin)
         UploadSkinnedVectors(skin.positionLoc, skin.positions, skin.hiddenPosition, skin.positionArb);
         UploadSkinnedRotations(skin.rotationLoc, skin.rotations, skin.transposed, skin.hiddenRotation, skin.rotationArb);
         skin.positionEdited = skin.rotationEdited = true;
-        DumpCall("^ TRICK  your rider, %.0f%% of the way into the superman, %.2f s into a tear-off", k.timing.amount * 100.0, tear.tear.time);
+        DumpCall("^ TRICK  your rider, %.0f%% of the way into the trick, %.2f s into a tear-off", k.timing.amount * 100.0, tear.tear.time);
         return true;
     };
     if (Swap())
@@ -8574,7 +8590,8 @@ bool TrickRider(SkinnedProgram& skin)
     k.transposed = skin.transposed;
     std::copy(skin.centre, skin.centre + n * 3, k.centre);
     std::copy(skin.position, skin.position + n * 3, k.position);
-    if (!tricks::Superman(bones, s, seat, k.timing.amount, k.timing.home, k.timing.seconds, k.newPosition, k.newRotation, k.head))
+    if (!(k.nac ? tricks::NacNac(bones, s, seat, k.timing.amount, k.timing.home, k.timing.seconds, k.nacSide, k.newPosition, k.newRotation, k.head)
+                : tricks::Superman(bones, s, seat, k.timing.amount, k.timing.home, k.timing.seconds, k.newPosition, k.newRotation, k.head)))
         return false;
     k.moved = k.timing.amount > 0.0;
     if (tear.tear.time >= 0) {
@@ -8725,7 +8742,7 @@ void TrickHelmet(const SkinnedProgram& skin, const DrawCall& draw)
         return;
     upload(mv->second.location, 1, GL_FALSE, g_trickHelmet.uploaded);
     g_trickDraw = 2;
-    DumpCall("^ TRICK  your helmet, moved with the superman");
+    DumpCall("^ TRICK  your helmet, moved with the trick");
     static bool toldMoved = false;
     if (!toldMoved) {
         toldMoved = true;
@@ -12569,7 +12586,7 @@ bool EndShaderFrame()
     // changed) turns the head for the next frame. Polled while the menu is open too, for binding.
     camera::Look look = camera::Look::Ahead;
     const Config& lookCfg = GetConfig();
-    const bool trickPad = (lookCfg.supermanTrick && lookCfg.trickControl != gamepad::kNone) ||
+    const bool trickPad = (lookCfg.supermanTrick && lookCfg.trickControl != gamepad::kNone) || (lookCfg.nacTrick && lookCfg.nacControl != gamepad::kNone) ||
                           (lookCfg.tearOff && lookCfg.tearOffControl != gamepad::kNone);
     if (lookCfg.controllerLook || OverlayPanelOpen() || (lookCfg.dabIndicator && dab::NeedsGamepad()) ||
         brake::NeedsGamepad() || trickPad) {
@@ -12583,7 +12600,7 @@ bool EndShaderFrame()
         }
     }
     camera::SetLook(look);
-    if (lookCfg.supermanTrick || lookCfg.tearOff || g_trick.ready || g_tear.ready)  // (a frame more once both are off)
+    if (lookCfg.AirTricks() || lookCfg.tearOff || g_trick.ready || g_tear.ready)  // (a frame more once both are off)
         TrickFrame(lookCfg);
     // The mod off, a look just asked for: the next frame's sky, drawn before its camera is
     // known, is to turn with it from its first frame, so a correction (none yet) is on.

@@ -70,6 +70,9 @@ int main()
     EditConfig().shadows = 1.0;
     EditConfig().customCamera = true;
     SwitchPreset(1);
+    EditConfig().nacTrick = true;
+    EditConfig().nacKey = 0x4E;
+    EditConfig().nacControl = gamepad::ParseControl("B");
     EditConfig().supermanTrick = true;  // (preset 2's; its button and key are every preset's)
     EditConfig().trickControl = gamepad::ParseControl("A");
     EditConfig().trickKey = 0x54;
@@ -83,6 +86,7 @@ int main()
     // Reload: on preset 2, the others as they were.
     EditConfig().bloom = 0.77;  // unsaved: lost on reload
     ReloadConfig();
+    Check(GetConfig().nacTrick && GetConfig().nacKey == 0x4E && GetConfig().nacControl == gamepad::ParseControl("B"), "the nac-nac, its key and its button are kept");
     Check(GetConfig().supermanTrick && GetConfig().trickKey == 0x54 && GetConfig().trickControl == gamepad::ParseControl("A") &&
               gamepad::ParseControl("A") != gamepad::kNone, "the trick, its button and its key come back");
     Check(GetConfig().tearOff && Same(GetConfig().goggleDirt, 0.6) && Same(GetConfig().goggleDirtMinutes, 3.5) && GetConfig().tearOffKey == 0x59 &&

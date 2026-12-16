@@ -186,6 +186,128 @@ int main(int argc, char** argv)
         Check(late < 0.001, "home before landing, let go whenever", late);
     }
 
+    // The nac-nac, let go at any moment or held till the landing, off either side, in every stance, the bike turned and in both
+    // layouts: the game's own pose at either end, the hands and the one boot where they are, nothing jolted, the leg round
+    // the bike and not through it, and the two sides each other's mirror.
+    printf("-- the nac-nac\n");
+    for (const auto& stance : stances) {
+        double zero = 0, end = 0, planted = 0, stretch = 0, fast = 0, jolt = 0, spin = 0, body = 0, through = 9, overBy = 9, far = 0, look = 0, mirror = 0, late = 0;
+        const double dt = 1.0 / 240;
+        for (int way = 0; way < 4; ++way) {
+            const bool transposed = way >= 2;
+            const double side = way % 2 ? -1 : 1;
+            const M m = way == 0 ? Turn({ 1, 0, 0 }, 0) : way == 1 ? Turn({ 0, 0, 1 }, 70) : way == 2 ? Turn({ 1, 0.3, 0 }, 150) : Turn({ 0, 1, 0 }, 200);
+            const V move{ 300.0 * way, 20, -500.0 * way };
+            const Pose ride = Moved(Riding(stance.lean, stance.hips), m, move);
+            const auto Flip = [&](Pose& p) {
+                if (transposed)
+                    for (int b = 0; b < 9; ++b)
+                        for (int r = 0; r < 3; ++r)
+                            for (int c = r + 1; c < 3; ++c)
+                                std::swap(p.r[b * 9 + r * 3 + c], p.r[b * 9 + c * 3 + r]);
+            };
+            Pose sent = ride;
+            Flip(sent);
+            const tricks::Bones bones{ 9, kCentre, sent.p, sent.r, transposed };
+            tricks::Skeleton s;
+            tricks::Seat seat;
+            if (!tricks::Find(bones, s) || !tricks::FindSeat(bones, s, seat)) {
+                Check(false, "the rider is found on its bike");
+                continue;
+            }
+            const int over = side > 0 ? 1 : 0, stay = 1 - over;
+            const V pegs = (Sole(ride, 0) + Sole(ride, 1)) * 0.5, right{ seat.across[0], seat.across[1], seat.across[2] }, up{ seat.up[0], seat.up[1], seat.up[2] },
+                    ahead{ seat.forward[0], seat.forward[1], seat.forward[2] };
+            for (double air : { 1.1, 1.9, 2.6 })
+                for (double let = 0.2; let < 2.7; let += 0.3) {
+                    tricks::Timing t;
+                    Pose last{};
+                    V before[2][3] = {};
+                    int n = 0;
+                    double most = 0;
+                    for (double now = 0; now < air; now += dt, ++n) {
+                        tricks::Step(t, dt, now < let, air - now);
+                        Pose o{};
+                        tricks::HeadMove head;
+                        tricks::NacNac(bones, s, seat, t.amount, t.home, t.seconds, side, o.p, o.r, head);
+                        Flip(o);
+                        if (way == 0 && n % 12 == 0) {  // (the other leg, on the same bike: mirrored)
+                            Pose other{};
+                            tricks::HeadMove otherHead;
+                            tricks::NacNac(bones, s, seat, t.amount, t.home, t.seconds, -side, other.p, other.r, otherHead);
+                            for (int i = 0; i < 2; ++i) {
+                                const V a = Sole(o, i), b = Sole(other, 1 - i);
+                                mirror = std::max(mirror, Len(a - V{ -b.x, b.y, b.z }));
+                            }
+                        }
+                        for (int k = 0; k < 108; ++k) {
+                            const double e = k < 27 ? std::fabs(o.p[k] - ride.p[k]) : std::fabs(o.r[k - 27] - ride.r[k - 27]);
+                            if (n == 0)
+                                zero = std::max(zero, e);
+                            else if (t.amount <= 0)
+                                end = std::max(end, e);
+                        }
+                        planted = std::max({ planted, Len(Palm(o, 0) - Palm(ride, 0)), Len(Palm(o, 1) - Palm(ride, 1)), Len(Sole(o, stay) - Sole(ride, stay)) });
+                        for (int i = 0; i < 2; ++i) {
+                            const auto Bone = [&](int b) { return V{ o.p[b * 3], o.p[b * 3 + 1], o.p[b * 3 + 2] }; };
+                            stretch = std::max({ stretch, Len(Carry(o, 2 + i, C(i)) - Bone(i)), Len(Carry(o, 6 + i, C(4 + i)) - Bone(4 + i)),
+                                                 Len(Carry(o, 8, C(2 + i)) - Bone(2 + i)), Len(Carry(o, 8, C(6 + i)) - Bone(6 + i)) });
+                        }
+                        // (The bike, off the middle of its pegs, roughly a 450: the seat and fender, and the side panels and the
+                        // exhaust under them. The leg's middle line this far out of it: 0.2 is the leg itself.)
+                        const V knee{ o.p[(4 + over) * 3], o.p[(4 + over) * 3 + 1], o.p[(4 + over) * 3 + 2] }, hip{ o.p[(6 + over) * 3], o.p[(6 + over) * 3 + 1], o.p[(6 + over) * 3 + 2] };
+                        const V boot = Sole(o, over);
+                        for (int k = t.amount > 0.4 ? 0 : 7; k <= 20 && t.amount > 0.22; ++k) {  // (nearly home its thigh's beside the seat again)
+                            const V at = (k < 7 ? hip + (knee - hip) * (0.4 + 0.1 * k) : knee + (boot - knee) * ((k - 6) / 14.0)) - pegs;
+                            const double x = std::fabs(Dot(at, right)), y = Dot(at, up), z = -Dot(at, ahead);
+                            const auto Box = [&](double wide, double low, double high, double from, double to) {
+                                const V d{ std::max(0.0, x - wide), std::max({ 0.0, low - y, y - high }), std::max({ 0.0, from - z, z - to }) };
+                                return Len(d);
+                            };
+                            through = std::min({ through, Box(0.27, 0.3, 1.74, -0.3, 2.8), Box(0.52, 0.8, 1.6, 0.6, 2.0) });
+                        }
+                        if (std::fabs(Dot(boot - pegs, right)) < 0.3 && t.amount > 0.3)
+                            overBy = std::min(overBy, Dot(boot - pegs, up) - 1.78);
+                        far = std::max(far, -side * Dot(boot - pegs, right));
+                        most = std::max(most, t.amount);
+                        look = std::max(look, std::acos(std::min(1.0, (head.r[0] + head.r[4] + head.r[8] - 1) / 2)) * 57.2958);
+                        const V at[3] = { boot, V{ o.p[24], o.p[25], o.p[26] }, Carry(o, 8, V{ 0, 0.995, 0.01 }) };
+                        for (int k = 0; k < 3; ++k) {
+                            if (n > 0)
+                                fast = std::max(fast, Len(at[k] - before[0][k]) / dt);
+                            if (n > 1)
+                                jolt = std::max(jolt, Len(at[k] - before[0][k] * 2 + before[1][k]) / (dt * dt));
+                            before[1][k] = before[0][k];
+                            before[0][k] = at[k];
+                        }
+                        for (int b = 0; b < 9 && n > 0; ++b) {
+                            double trace = 0;
+                            for (int k = 0; k < 9; ++k)
+                                trace += double(o.r[b * 9 + k]) * last.r[b * 9 + k];
+                            double& most1 = b == 4 + over || b == 6 + over ? spin : body;
+                            most1 = std::max(most1, std::acos(std::min(1.0, (trace - 1) / 2)) * 57.2958 / dt);
+                        }
+                        last = o;
+                    }
+                    late = std::max(late, t.amount);
+                }
+        }
+        printf("   %s\n", stance.name);
+        Check(zero < 1e-4 && end < 1e-4, "it starts and ends at the game's own pose", std::max(zero, end));
+        Check(late < 0.001, "home before landing, let go whenever", late);
+        Check(planted < 0.03, "the hands and the other boot stay where they are (ft)", planted);
+        Check(stretch < 0.02, "the joints hold together (ft)", stretch);
+        Check(far > 1.6, "the leg's stretched out off the other side (ft)", far);
+        Check(overBy > 0.6, "its boot goes over the fender (ft above it)", overBy);
+        Check(through > 0.08, "and the leg not through the bike (ft its middle's off it)", through);
+        Check(look > 35 && look < 85, "the head looks back (deg)", look);
+        Check(fast < 40, "nothing rushes, on the shortest jump either (ft/s)", fast);
+        Check(jolt < 800, "nothing jolts (ft/s^2)", jolt);
+        Check(spin < 1400, "the leg doesn't snap over (deg/s)", spin);
+        Check(body < 400, "nor the rest of the rider (deg/s)", body);
+        Check(mirror < 0.05, "the left leg's is the right leg's mirrored (ft)", mirror);
+    }
+
     // The goggles' tear-off: in every stance, the bike turned every way, in the game's two layouts, seen from outside and
     // from the eye: the hand gets to the goggles and back, its bones keep their lengths, nothing snaps. From the eye only the left
     // arm moves; from outside the whole body goes with it, the right hand on its grip and the boots on their pegs.

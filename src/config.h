@@ -78,6 +78,9 @@ struct Config {
     // (kNone, 0); keybinds too: TrickControl, TrickKey in [Look].
     int    trickControl     = gamepad::kNone;
     int    trickKey         = 0;
+    // The nac-nac's (Config::nacTrick), the same way: NacControl, NacKey in [Look].
+    int    nacControl       = gamepad::kNone;
+    int    nacKey           = 0;
     // The goggles' tear-off's (Config::tearOff), the same way: TearOffControl, TearOffKey in [Look].
     int    tearOffControl   = gamepad::kNone;
     int    tearOffKey       = 0;
@@ -172,6 +175,8 @@ struct Config {
     double jerseyLooseMinutes = 5.0;      // 1..30 WORKS LOOSE: about how many minutes of riding until it's all the way out
     int    jerseyFit = 0;                 // untucked / works loose: 0 baggy (the jersey flow all over), 1 fitted (tight but for the loose hem)
     bool   supermanTrick = false;         // your rider does a superman in the air while the trick's button is held (tricks.h; 3rd person)
+    bool   nacTrick = false;              // a nac-nac the same way, on a button of its own: the right leg over the back, the next time the left
+    bool   AirTricks() const { return supermanTrick || nacTrick; }
     bool   tearOff = false;               // a press of its button: your rider pulls a tear-off off the goggles (tricks.h; 1st and 3rd person)
     double goggleDirt = 0.0;              // 0..1 with it on: dirt builds up on the screen as you ride, gone with the next tear-off (postfx kLensDirt)
     double goggleDirtMinutes = 2.0;       // 0.5..10 about how many minutes of riding until it's as dirty as it gets

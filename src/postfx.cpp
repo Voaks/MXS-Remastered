@@ -11270,7 +11270,7 @@ void FrameEnd(bool apply)
     g_seeRedrawn = g_seeCalls = g_seeFlushes = 0;
     g_seeRedrawMs = 0;
     // The dab indicator's rider, when the effects didn't look for it this frame (shaders off).
-    if ((cfg.dabIndicator || cfg.brakeSqueal > 0.0 || cfg.windSound > 0.0 || cfg.controllerLook || cfg.enabled || cfg.hillTilt > 0.0 || cfg.supermanTrick || cfg.tearOff) &&
+    if ((cfg.dabIndicator || cfg.brakeSqueal > 0.0 || cfg.windSound > 0.0 || cfg.controllerLook || cfg.enabled || cfg.hillTilt > 0.0 || cfg.AirTricks() || cfg.tearOff) &&
         g_frame.haveView &&
         !g_riderThisFrame &&
         LoadGL()) {

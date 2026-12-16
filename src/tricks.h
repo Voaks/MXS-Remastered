@@ -1,4 +1,4 @@
-// tricks.h - freestyle tricks your rider does in the air (Config::supermanTrick): the pose maths alone.
+// tricks.h - freestyle tricks your rider does in the air (Config::supermanTrick, nacTrick): the pose maths alone.
 //
 // The game sends its riders' bones through OpenGL every frame (v = R (p - c) + t, blended by weight). A trick
 // is another set of them for your own rider's draws, worked out from the game's: the hands go from the bars to the
@@ -47,6 +47,11 @@ struct HeadMove {
 // another). seconds: since the trick began (the legs kick a little while they're out). position and rotation: count x 3 and count x 9, in the game's layout.
 bool Superman(const Bones& bones, const Skeleton& s, const Seat& seat, double amount, double home, double seconds,
               float* position, float* rotation, HeadMove& head);
+
+// The nac-nac: one boot off its peg and over the back of the bike, to hang off the other side with the hands on the bars and
+// the other boot on its peg, looking back. side: 1 the right leg goes over (to the left), -1 the left. The rest as Superman's.
+bool NacNac(const Bones& bones, const Skeleton& s, const Seat& seat, double amount, double home, double seconds, double side,
+            float* position, float* rotation, HeadMove& head);
 
 // How far into the trick, stepped once a frame. held: the trick's button. airLeft: seconds until the bike lands
 // (negative: not in the air). Only starts with time for it, and is back on the bike before landing, held or not.

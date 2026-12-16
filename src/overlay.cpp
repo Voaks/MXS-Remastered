@@ -2593,11 +2593,23 @@ const RowDef kRows[] = {
               "swings out behind the bike; let go and it comes back. It comes back by itself before you land, and only starts "
               "with enough air for it. Only a picture: the bike rides just the same, and only you see it. In "
               "3rd person, with the First person mod off. Pick the button below."),
-    PadRow(kTabExperimental, nullptr,           "Trick button", &Config::trickControl).Child()
+    PadRow(kTabExperimental, nullptr,           "Superman button", &Config::trickControl).Child()
         .Help("Hold it in the air for the superman. Click it, then press any button, trigger or paddle on your "
               "controller, or push a stick the way you want. Backspace clears it, Esc cancels. Pick one the game "
               "doesn't use: the game still gets it too."),
-    KeyRow(kTabExperimental, nullptr,           "Trick key", &Config::trickKey).Child()
+    KeyRow(kTabExperimental, nullptr,           "Superman key", &Config::trickKey).Child()
+        .Help("The same on the keyboard: hold it in the air. Click it, then press the new key. Backspace clears "
+              "it, Esc cancels. Pick one the game doesn't use."),
+    Toggle(kTabExperimental, nullptr,           "Nac-nac trick", &Config::nacTrick)
+        .Help("Experimental. Hold the nac-nac's button in the air and your rider swings a leg over the back of the bike, hangs "
+              "off the side and looks back; let go and it swings back. The right leg the first time, the left the next, and "
+              "so on. It comes back by itself before you land, and only starts with enough air for it. Only a picture: the "
+              "bike rides just the same, and only you see it. In 3rd person, with the First person mod off. Pick the button below."),
+    PadRow(kTabExperimental, nullptr,           "Nac-nac button", &Config::nacControl).Child()
+        .Help("Hold it in the air for the nac-nac. Click it, then press any button, trigger or paddle on your "
+              "controller, or push a stick the way you want. Backspace clears it, Esc cancels. Pick one the game "
+              "doesn't use: the game still gets it too."),
+    KeyRow(kTabExperimental, nullptr,           "Nac-nac key", &Config::nacKey).Child()
         .Help("The same on the keyboard: hold it in the air. Click it, then press the new key. Backspace clears "
               "it, Esc cancels. Pick one the game doesn't use."),
     Toggle(kTabExperimental, nullptr,           "Goggle tear-off", &Config::tearOff)
@@ -3727,6 +3739,7 @@ bool WeatherRowHidden(const RowDef& def, const Config& cfg)
            (def.number == &Config::jerseyLooseMinutes && cfg.jerseyUntuck != 2) ||
            (def.option == &Config::jerseyFit && cfg.jerseyUntuck == 0) ||
            ((def.pad == &Config::trickControl || def.key == &Config::trickKey) && !cfg.supermanTrick) ||
+           ((def.pad == &Config::nacControl || def.key == &Config::nacKey) && !cfg.nacTrick) ||
            ((def.pad == &Config::tearOffControl || def.key == &Config::tearOffKey || def.number == &Config::goggleDirt) && !cfg.tearOff) ||
            (def.number == &Config::goggleDirtMinutes && (!cfg.tearOff || cfg.goggleDirt <= 0.0)) ||
            (lightsRow && !cfg.stadiumLights);
@@ -3779,7 +3792,8 @@ const char* KeyConflict(int vk, int Config::* field, const Config& cfg)
         { &Config::reloadKey,       "THE RELOAD KEY (MXCAM.INI)" },
         { &Config::dumpKey,         "THE FRAME DUMP KEY (MXCAM.INI)" },
         { &Config::traceKey,        "THE TRACE KEY (MXCAM.INI)" },
-        { &Config::trickKey,        "THE TRICK KEY" },
+        { &Config::trickKey,        "THE SUPERMAN KEY" },
+        { &Config::nacKey,          "THE NAC-NAC KEY" },
         { &Config::tearOffKey,      "THE TEAR-OFF KEY" },
     };
     for (const auto& b : bound)
@@ -3813,7 +3827,8 @@ void ListenForPad(double now)
         { &Config::lookLeftControl,  "LOOK LEFT" },
         { &Config::lookRightControl, "LOOK RIGHT" },
         { &Config::lookBackControl,  "LOOK BACK" },
-        { &Config::trickControl,     "THE TRICK BUTTON" },
+        { &Config::trickControl,     "THE SUPERMAN BUTTON" },
+        { &Config::nacControl,       "THE NAC-NAC BUTTON" },
         { &Config::tearOffControl,   "THE TEAR-OFF BUTTON" },
     };
     for (const auto& l : looks) {
@@ -3855,7 +3870,7 @@ void ListenForKey(double now)
     Config& cfg = EditConfig();
     char text[128], label[64];
     Upper(def.label, label, sizeof label);
-    if ((def.key == &Config::trickKey || def.key == &Config::tearOffKey) && (vk == VK_BACK || vk == VK_DELETE))
+    if ((def.key == &Config::trickKey || def.key == &Config::nacKey || def.key == &Config::tearOffKey) && (vk == VK_BACK || vk == VK_DELETE))
         vk = 0;  // (the keys that can be left unbound)
     if (const char* conflict = KeyConflict(vk, def.key, cfg)) {
         snprintf(text, sizeof text, "%s IS ALREADY %s", KeyName(vk), conflict);

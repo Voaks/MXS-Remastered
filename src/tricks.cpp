@@ -23,6 +23,7 @@ V3 Unit(V3 a, V3 otherwise = { 0, 1, 0 })
     return l > 1e-9 ? a * (1.0 / l) : otherwise;
 }
 V3 Mix(V3 a, V3 b, double t) { return a + (b - a) * t; }
+double Mix(double a, double b, double t) { return a + (b - a) * t; }
 double Clamp01(double t) { return std::min(1.0, std::max(0.0, t)); }
 double Smooth(double t) { t = Clamp01(t); return t * t * (3.0 - 2.0 * t); }
 // Up from 0 at a to 1 halfway and back to 0 at b, easing at both ends.
@@ -123,6 +124,20 @@ Rest RestOf(const Bones& b, const Skeleton& s)
     return r;
 }
 V3 Carried(const Bones& b, int bone, V3 rest) { return RotationOf(b, bone) * (rest - At(b.centre, bone)) + At(b.position, bone); }
+// A bone's place and turn into a pose, in the game's layout.
+void StoreBone(const Bones& b, float* position, float* rotation, int bone, const M3& r, V3 at)
+{
+    position[bone * 3] = static_cast<float>(at.x);
+    position[bone * 3 + 1] = static_cast<float>(at.y);
+    position[bone * 3 + 2] = static_cast<float>(at.z);
+    const M3 m = b.transposed ? Transpose(r) : r;
+    const V3 columns[3] = { m.x, m.y, m.z };
+    for (int c = 0; c < 3; ++c) {
+        rotation[bone * 9 + c * 3] = static_cast<float>(columns[c].x);
+        rotation[bone * 9 + c * 3 + 1] = static_cast<float>(columns[c].y);
+        rotation[bone * 9 + c * 3 + 2] = static_cast<float>(columns[c].z);
+    }
+}
 
 }  // namespace
 
@@ -289,20 +304,7 @@ bool Superman(const Bones& b, const Skeleton& s, const Seat& seat, double amount
                 newTorsoT = newTorsoT + to * ((away - most[i]) / away);
         }
 
-    const auto Store = [&](int bone, const M3& r, V3 t) {
-        float* p = position + bone * 3;
-        p[0] = static_cast<float>(t.x);
-        p[1] = static_cast<float>(t.y);
-        p[2] = static_cast<float>(t.z);
-        const M3 m = b.transposed ? Transpose(r) : r;
-        float* o = rotation + bone * 9;
-        const V3 columns[3] = { m.x, m.y, m.z };
-        for (int c = 0; c < 3; ++c) {
-            o[c * 3] = static_cast<float>(columns[c].x);
-            o[c * 3 + 1] = static_cast<float>(columns[c].y);
-            o[c * 3 + 2] = static_cast<float>(columns[c].z);
-        }
-    };
+    const auto Store = [&](int bone, const M3& r, V3 t) { StoreBone(b, position, rotation, bone, r, t); };
     Store(s.torso, newTorsoR, newTorsoT);
 
     for (int i = 0; i < 2; ++i) {
@@ -572,18 +574,7 @@ bool TearOff(const Bones& b, const Skeleton& s, const Seat& seat, const HeadPose
         std::copy(headWas.at, headWas.at + 3, move.from);
         std::copy(head.at, head.at + 3, move.to);
     }
-    const auto Store = [&](int bone, const M3& r, V3 at) {
-        position[bone * 3] = static_cast<float>(at.x);
-        position[bone * 3 + 1] = static_cast<float>(at.y);
-        position[bone * 3 + 2] = static_cast<float>(at.z);
-        const M3 m = b.transposed ? Transpose(r) : r;
-        const V3 columns[3] = { m.x, m.y, m.z };
-        for (int c = 0; c < 3; ++c) {
-            rotation[bone * 9 + c * 3] = static_cast<float>(columns[c].x);
-            rotation[bone * 9 + c * 3 + 1] = static_cast<float>(columns[c].y);
-            rotation[bone * 9 + c * 3 + 2] = static_cast<float>(columns[c].z);
-        }
-    };
+    const auto Store = [&](int bone, const M3& r, V3 at) { StoreBone(b, position, rotation, bone, r, at); };
     const auto Joint = [&](int bone) { return turned * (At(b.position, bone) - torsoT) + hips; };
     // A limb whose end stays where the game has it: its root gone with the torso, the knee or elbow where its two
     // lengths leave it, swung round the line between them by this much.
@@ -811,6 +802,129 @@ void FilmEdges(const Film& f, double half[Film::kPoints][3])
         wide = Turn(way, 0.07 * std::sin(5.0 * std::max(0.0, f.age) + 6.28 * f.seed)) * wide;
         Put(wide * size, half[i]);
     }
+}
+
+// ---- The nac-nac -----------------------------------------------------------------------------------
+
+// The boot that goes over, from its peg to where it's held out: places in feet (the stock rider's) off the middle of the
+// pegs - towards its own side, up, back - and when it's there (0..1 of the way). Measured on a 450: the side panels and the
+// exhaust stick out 0.57, the fender's top is 1.78 up and its end 2.8 back.
+constexpr int kNacPoints = 6;
+constexpr double kNacAt[kNacPoints] = { 0.0, 0.22, 0.42, 0.60, 0.78, 1.0 };
+constexpr double kNacWay[kNacPoints][3] = {
+    { 0.0, 0.0, 0.0 },  // (its peg: where the game has the boot)
+    { 1.30, 0.80, 1.15 }, { 1.30, 2.40, 2.35 }, { 0.25, 3.15, 3.20 }, { -1.10, 2.80, 3.35 }, { -2.05, 1.65, 2.90 },
+};
+
+bool NacNac(const Bones& b, const Skeleton& s, const Seat& seat, double amount, double home, double seconds, double side,
+            float* position, float* rotation, HeadMove& head)
+{
+    head = HeadMove{};
+    std::copy(b.position, b.position + b.count * 3, position);
+    std::copy(b.rotation, b.rotation + b.count * 9, rotation);
+    const Rest rest = RestOf(b, s);
+    if (rest.arm < 1e-4)
+        return false;
+    Put(Carried(b, s.torso, rest.neck + V3{ 0, 1, 0 } * (kHeadOverNeck * rest.arm)), head.middle);
+    if (amount <= 0.0)
+        return true;
+    side = side < 0 ? -1.0 : 1.0;
+    const int over = side > 0 ? 1 : 0, stay = 1 - over;  // the leg that goes over the back, and the one on its peg
+    const double arm = rest.arm, fore = kPalmPastElbow * arm, unit = arm / kRestArm, deg = kPi / 180.0;
+    const V3 forward = Get(seat.forward), up = Get(seat.up), across = Get(seat.across), pegs = Get(seat.pegs);
+    const auto Way = [&](double own, double high, double back) { return (across * (side * own) + up * high - forward * back) * unit; };
+
+    // Each part on a time of its own. Out: the hips shift off the side and the leg goes with them, the look back comes
+    // last. Home: the look ahead and the leg first, the hips after it, the chest last, and a dip as the boot's on its peg.
+    home = Smooth(home);
+    const auto Both = [&](double out, double back) { return out + (back - out) * home; };
+    const double body = Both(Smooth(amount / 0.84), Smooth(amount / 0.86)), turn = Both(Smooth((amount - 0.03) / 0.90), Smooth(amount / 0.94));
+    const double leg = Both(Smooth((amount - 0.06) / 0.94), Smooth((amount - 0.13) / 0.87)), look = Both(Smooth((amount - 0.30) / 0.70), Smooth((amount - 0.42) / 0.58));
+    const double dip = home * Swell(amount, 0.0, 0.44), high = Swell(leg, 0.14, 0.92);
+    // (Held out there it isn't held still: the leg drifts up and down, the hips and the head a moment behind it.)
+    const double loose = leg * leg * leg, beat = 2.0 * kPi * 0.85;
+    const double drift = loose * std::sin(beat * (seconds - 0.70)), after = loose * std::sin(beat * (seconds - 0.70) - 0.8);
+
+    // ---- The torso: off to the other side, up as the leg goes over, the shoulders still over the bars; its leg's hip
+    // turned back with it.
+    const V3 torsoT = At(b.position, s.torso);
+    const M3 torsoR = RotationOf(b, s.torso);
+    const M3 bike{ across, up, forward * -1.0 };  // (a rider at rest faces -z)
+    const M3 wanted = bike * Turn({ 0, 1, 0 }, -side * (17.0 + 2.0 * after) * deg) * Turn({ 0, 0, 1 }, -side * (15.0 + 2.5 * after) * deg) * Turn({ 1, 0, 0 }, -(45.0 - 9.0 * high) * deg);
+    const M3 torsoNow = Between(torsoR, wanted, turn), turned = torsoNow * Transpose(torsoR);
+    V3 hips = Mix(torsoT, pegs + Way(-0.62, 2.62 + 0.05 * after, 1.02), body) + Way(0.0, 0.30, 0.0) * high + Way(0.0, -0.20, 0.07) * dip;
+    // As far as the arms and the leg that stays reach (eased off before they're straight, as the tear-off's).
+    const auto Long = [&](int top, int low, double end) { return Length(At(b.centre, low) - At(b.centre, top)) + end; };
+    const struct { int joint; V3 end; double longest; } held[3] = {
+        { s.shoulder[0], Carried(b, s.elbow[0], rest.palm[0]), arm + fore },
+        { s.shoulder[1], Carried(b, s.elbow[1], rest.palm[1]), arm + fore },
+        { s.hip[stay], Carried(b, s.knee[stay], rest.sole[stay]), Long(s.hip[stay], s.knee[stay], kSoleUnderKnee * arm) },
+    };
+    const double soft = 0.08 * Smooth(amount / 0.35);
+    for (int pass = 0; pass < 14; ++pass)
+        for (const auto& h : held) {
+            const V3 joint = At(b.position, h.joint), line = h.end - (turned * (joint - torsoT) + hips);
+            const double was = Length(h.end - joint), most = std::min(0.9995 * h.longest, std::max(0.985 * h.longest, was + 0.01 * h.longest));
+            const double give = std::max({ 1e-6, most - std::max(0.92 * h.longest, was), soft * h.longest }), past = std::max(0.0, Length(line) - (most - give));
+            hips = hips + Unit(line) * (past < 2.0 * give ? past * past / (4.0 * give) : past - give);
+        }
+    const auto Joint = [&](int bone) { return turned * (At(b.position, bone) - torsoT) + hips; };
+    StoreBone(b, position, rotation, s.torso, torsoNow, hips);
+
+    // A limb from its joint on the torso to its end: the knee or elbow where its two lengths leave it, on the side of the
+    // line between them that bend (the game's own side of it, and the line now) says. Each bone turned with the joint's
+    // hinge: never over the wrong way.
+    const auto Limb = [&](int top, int low, V3 endRest, V3 end, auto&& bend) {
+        const V3 rootWas = At(b.position, top), midWas = At(b.position, low), endWas = Carried(b, low, endRest), root = Joint(top);
+        const double one = Length(midWas - rootWas), two = Length(endWas - midWas);
+        const V3 line = end - root, along = Unit(line), wasAlong = Unit(endWas - rootWas);
+        const double d = std::min(0.9998 * (one + two), std::max(1.01 * std::fabs(one - two), Length(line)));
+        const double a = (d * d + one * one - two * two) / (2.0 * d), h = std::sqrt(std::max(0.0, one * one - a * a));
+        const V3 wasBend = Unit((midWas - rootWas) - wasAlong * Dot(midWas - rootWas, wasAlong), forward);
+        const V3 way = bend(TurnTo(wasAlong, along) * wasBend, along), now = Unit(way - along * Dot(way, along), forward);
+        const V3 mid = root + along * a + now * h, tip = root + along * d;
+        const auto Hinged = [](V3 bone, V3 hinge) { const V3 x = Unit(bone), z = Unit(hinge - x * Dot(hinge, x)); return M3{ x, Cross(z, x), z }; };
+        const V3 hingeWas = Cross(wasAlong, wasBend), hinge = Cross(along, now);
+        StoreBone(b, position, rotation, top, Hinged(mid - root, hinge) * Transpose(Hinged(midWas - rootWas, hingeWas)) * RotationOf(b, top), root);
+        StoreBone(b, position, rotation, low, Hinged(tip - mid, hinge) * Transpose(Hinged(endWas - midWas, hingeWas)) * RotationOf(b, low), mid);
+    };
+    // ---- The hands on the grips, the elbows as they were; the one boot on its peg, its knee a little out with the hips.
+    for (int i = 0; i < 2; ++i)
+        Limb(s.shoulder[i], s.elbow[i], rest.palm[i], held[i].end, [&](V3 was, V3) { return was; });
+    Limb(s.hip[stay], s.knee[stay], rest.sole[stay], held[2].end, [&](V3 was, V3) { return was + across * (-side * 0.35 * body); });
+
+    // ---- The other leg: off its peg and out round the side, up over the fender with the knee out, and stretched away
+    // behind on the other side.
+    const V3 peg = Carried(b, s.knee[over], rest.sole[over]);
+    const auto Point = [&](int i) { return i == 0 ? peg : pegs + Way(kNacWay[i][0], kNacWay[i][1], kNacWay[i][2]); };
+    const auto Slope = [&](int i) { return i == 0 || i == kNacPoints - 1 ? V3{} : (Point(i + 1) - Point(i - 1)) * (1.0 / (kNacAt[i + 1] - kNacAt[i - 1])); };
+    int from = 0;
+    while (from < kNacPoints - 2 && leg > kNacAt[from + 1])
+        ++from;
+    const double span = kNacAt[from + 1] - kNacAt[from], x = (leg - kNacAt[from]) / span, x2 = x * x, x3 = x2 * x;
+    V3 boot = Point(from) * (2 * x3 - 3 * x2 + 1) + Slope(from) * (span * (x3 - 2 * x2 + x)) + Point(from + 1) * (3 * x2 - 2 * x3) + Slope(from + 1) * (span * (x3 - x2));
+    boot = boot + Way(-0.05 * after, 0.16 * drift, 0.0);
+    const V3 hip = Joint(s.hip[over]), reach = boot - hip;
+    // (Never quite straight - but for how the game has it, to begin with.)
+    const double longest = Long(s.hip[over], s.knee[over], kSoleUnderKnee * arm), legWas = Length(peg - At(b.position, s.hip[over])), ease = Smooth(leg / 0.22);
+    const double give = std::max(1e-6, 0.05 * ease) * longest, most = Mix(std::max(1.01 * legWas, 0.985 * longest), 0.985 * longest, ease), away = Length(reach);
+    if (away > most - give) {
+        const double past = away - (most - give);
+        boot = boot - Unit(reach) * (past < 2.0 * give ? past * past / (4.0 * give) : past - give);
+    }
+    Limb(s.hip[over], s.knee[over], rest.sole[over], boot, [&](V3 was, V3) {
+        const V3 out = Unit(Way(1.0, -0.10, -0.35)), behind = Unit(Way(0.30, -0.70, -0.65));
+        return Mix(Mix(was, out, Smooth(leg / 0.34)), behind, Smooth((leg - 0.50) / 0.50));
+    });
+
+    // ---- The head: with the neck, and round over the shoulder of the leg that went, to look back.
+    const V3 neckWas = torsoR * (rest.neck - At(b.centre, s.torso)) + torsoT, neckNow = torsoNow * (rest.neck - At(b.centre, s.torso)) + hips;
+    const M3 looks = Turn(up, -side * (44.0 * look + 3.0 * after) * deg) * Turn(across, (-9.0 * look - 5.0 * home * Swell(amount, 0.05, 0.6)) * deg) * Part(turned, 0.35);
+    const double r[9] = { looks.x.x, looks.y.x, looks.z.x, looks.x.y, looks.y.y, looks.z.y, looks.x.z, looks.y.z, looks.z.z };
+    std::copy(r, r + 9, head.r);
+    Put(neckWas, head.from);
+    Put(neckNow, head.to);
+    return true;
 }
 
 }  // namespace tricks
