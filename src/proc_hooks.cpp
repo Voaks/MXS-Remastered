@@ -8076,11 +8076,14 @@ bool OwnHelmetDraw(const DrawCall& draw)
 struct TrickState {
     bool           held = false;       // the button (the trick's that is on, or next)
     bool           nac = false;        // that one's the nac-nac (else the superman): changes only sat on the bike
-    double         nacSide = -1;       // the leg that goes over: 1 the right, -1 the left - the other one each time, the right first
+    double         nacSide = -1;       // the leg that goes over: 1 the right, -1 the left - in a whip the one that ends up under the bike, else the other one each time, the right first
+    bool           watch = false;      // your bike followed before the button too, for the way it's whipped (the nac-nac on)
+    tricks::Whip   whip;
     bool           ready = false;      // third person, riding: a trick can be done this frame
     double         airLeft = -1;       // seconds till the wheels touch (negative: on the ground)
     double         height = 0;         // the lower wheel over the ground (m; for the trace)
-    double         rollingFor = 0, airFor = 0;  // how long the tires have rolled / been off the ground
+    double         airFor = 0;         // how long the tires have been off the ground
+    tricks::Flight flight;             // whether they are
     double         lastAt = -1;
     tricks::Timing timing;
     // Your rider, followed while a trick's on or wanted (its torso bone in the world).
@@ -8168,6 +8171,7 @@ void TrickForget()
 {
     g_trick.have = g_trick.haveSeat = g_trick.posed = false;
     g_trick.pasts = 0;
+    g_trick.whip = tricks::Whip{};
 }
 
 double TrickAmount() { return g_trick.timing.amount; }
@@ -8224,6 +8228,20 @@ void TrickSpeed()
         k.velocity[1] -= 0.5 * 9.81 * TrickUnits() * dt;
         return;
     }
+}
+
+// Your bike found this frame: its speed and the way it's whipped. False: the speed not known.
+bool TrickMotion()
+{
+    TrickState& k = g_trick;
+    if (!k.haveSeat || !postfx::OwnRiderVelocity(k.velocity))
+        return false;
+    TrickSpeed();
+    if (!std::isfinite(k.velocity[0] + k.velocity[1] + k.velocity[2]))
+        k.velocity[0] = k.velocity[1] = k.velocity[2] = 0;  // (never followed by that: it'd be lost)
+    if (k.watch)
+        tricks::StepWhip(k.whip, k.seenAt, k.seat, k.velocity, TrickUnits());
+    return true;
 }
 
 // The goggles' tear-off, once a frame: its button, the films in the air, and the dirt on the lens.
@@ -8358,6 +8376,7 @@ void TrickFrame(const Config& cfg)
     const bool before = k.ready;
     k.ready = cfg.AirTricks() && !(cfg.enabled && !StandsDown(cfg)) && postfx::ThirdPersonCamera() && replay::Current() == replay::Mode::Off &&
               !replay::Watching() && !gamertags::Watching();
+    k.watch = k.ready && cfg.nacTrick;
     if (!k.ready) {
         if (before) {
             k.timing = tricks::Timing{};
@@ -8370,12 +8389,18 @@ void TrickFrame(const Config& cfg)
     // In the air: falling freely (postfx reads it off how your rider moves, as the roost and the tire sounds).
     double speed = 0;
     const bool rolling = postfx::TiresRolling(speed);
-    k.rollingFor = rolling ? k.rollingFor + dt : 0.0;
-    k.airFor = rolling ? 0.0 : k.airFor + dt;
     if (!(k.held || k.timing.amount > 0.0)) {
-        if (!TearWanted())
-            TrickForget();  // (nothing to follow: no work in the draws)
+        if (!TearWanted()) {
+            if (k.watch && k.have && now - k.seenAt < 0.3) {
+                TrickMotion();
+                k.have = k.haveSeat = false;  // (found afresh every frame, where the camera keeps you: never another rider followed)
+            } else if (!k.watch || now - k.seenAt > 0.3) {
+                TrickForget();  // (nothing to follow: no work in the draws)
+            }
+        }
         k.airLeft = -1;
+        k.airFor = rolling ? 0.0 : k.airFor + dt;
+        k.flight = tricks::Flight{};
         k.timing.spent = false;
         return;
     }
@@ -8387,14 +8412,15 @@ void TrickFrame(const Config& cfg)
     k.airLeft = -1;
     TestHillField();
     double clearance = 0;
-    if (k.haveSeat && postfx::OwnRiderVelocity(k.velocity)) {
-        TrickSpeed();
-        if (!std::isfinite(k.velocity[0] + k.velocity[1] + k.velocity[2]))
-            k.velocity[0] = k.velocity[1] = k.velocity[2] = 0;  // (never followed by that: it'd be lost)
+    if (TrickMotion()) {
         const double u = TrickUnits();
-        if (TrickClearance(0, clearance)) {
+        const bool known = TrickClearance(0, clearance);
+        if (known)
             k.height = clearance / u;
-            if ((!rolling || testAir) && k.height > 0.25) {
+        const bool flying = tricks::StepFlight(k.flight, dt, rolling, known, k.height);
+        k.airFor = flying ? k.airFor + dt : 0.0;
+        if (known) {
+            if ((flying || testAir) && k.height > 0.25) {
                 // (Down the way it's going until a wheel reaches the ground: a twentieth of a second at a time.)
                 double t = 0.05, last = clearance;
                 for (; t < 4.0; t += 0.05) {
@@ -8418,23 +8444,28 @@ void TrickFrame(const Config& cfg)
     if (!k.held || k.timing.going || k.timing.spent) {
         heldFor = 0;
         toldThis = false;
-    } else if ((heldFor += dt) > (rolling ? 1.0 : 0.25) && !toldThis && toldWhy < 30) {
+    } else if ((heldFor += dt) > (!k.flight.air ? 1.0 : 0.25) && !toldThis && toldWhy < 30) {
         toldThis = true;
         ++toldWhy;
         Log("trick: the button's held, no trick: %s (rider %s, pegs to grips %.2f, tires %s, %.2f m up, %.2f s of air left, going %.1f m/s, %.1f m/s up)",
-            !k.haveSeat ? "your rider isn't found" : !k.seat.onBike ? "your rider isn't on the bike" : rolling ? "on the ground"
+            !k.haveSeat ? "your rider isn't found" : !k.seat.onBike ? "your rider isn't on the bike" : !k.flight.air ? "on the ground"
             : k.airLeft < 0 ? "too low" : "not enough air left", k.haveSeat ? "found" : "not found", k.seat.reach, rolling ? "rolling" : "off the ground",
             k.height, k.airLeft, speed, k.velocity[1] / TrickUnits());
     }
     const bool went = k.timing.going, sat = k.timing.amount <= 0.0;
     tricks::Step(k.timing, dt, k.held && k.haveSeat && k.seat.onBike, k.airLeft);
+    // (Whipped to the left the right leg comes off, to the right the left: over to the side the bike's laid down on, to
+    // hang under it. The other one stuck straight up in the air.)
+    const int whipped = tricks::WhipWay(k.whip);
     if (k.nac && k.timing.going && !went && sat)
-        k.nacSide = -k.nacSide;
+        k.nacSide = whipped ? -whipped : -k.nacSide;
     static int told = 0;
     if (k.timing.going != went && told < 300) {
         ++told;
         if (k.timing.going)
-            Log("trick: %s: %.2f m up, %.2f s of air left%s", !k.nac ? "superman" : k.nacSide > 0 ? "nac-nac, the right leg over" : "nac-nac, the left leg over", k.height, k.airLeft, g_hillField.w > 0 ? "" : " (no heightmap: not known)");
+            Log("trick: %s: %.2f m up, %.2f s of air left; the nose %.0f deg to the right, %.0f coming (%s)%s", !k.nac ? "superman" : k.nacSide > 0 ? "nac-nac, the right leg over" : "nac-nac, the left leg over", k.height, k.airLeft,
+                k.whip.aside, k.whip.coming, whipped > 0 ? "whipped right" : whipped < 0 ? "whipped left" : "straight",
+                g_hillField.w > 0 ? "" : " (no heightmap: not known)");
         else
             Log("trick: back on the bike (%s; %.2f m up, %.2f s of air left)", k.held ? "landing" : "let go", k.height, k.airLeft);
     }
@@ -8445,7 +8476,7 @@ bool TrickRider(SkinnedProgram& skin)
 {
     TrickState& k = g_trick;
     TearState& tear = g_tear;
-    if (!(k.ready && (k.held || k.timing.amount > 0.0)) && !TearWanted())
+    if (!(k.ready && (k.held || k.timing.amount > 0.0 || k.watch)) && !TearWanted())
         return false;
     const bool third = k.ready || tear.third;
     const int n = skin.bones;

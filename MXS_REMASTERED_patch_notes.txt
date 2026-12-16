@@ -1,13 +1,23 @@
-# v1.8 | 2026-12-13
-MXS Remastered v1.8 OUT NOW - Experimental tab, replay controls, hill tilt, big FPS fix on forest tracks, and more
+# v1.8 | 2026-12-15
+MXS Remastered v1.8 OUT NOW - Tricks, goggle tear-offs, replay controls, experimental tab, big FPS fix on forest tracks, and more
 
 ## What's new?
+- **Tricks:** Superman, nac-nac and goggle tear-offs, each on a button or key you pick (more below)
 - **Experimental tab:** New graphics and rider features that are still being worked on. Everything in it starts off
 - **Replay controls:** Control bar for replays with a timeline you can scrub, play/pause, slow motion and fast forward, rewind, free cam with keyframes, FOV, and a green screen that leaves only the bikes and riders (in "Replay" tab, keys in "Keybinds" tab)
 - **Relative standings:** Standings can now show the riders around you instead of the top 10 (Off, Default or Relative)
 - **Fantic** and **Stark** added to the standings with their logos, and TM, Beta, Sherco, Triumph and Ducati skins are now recognized by their model names
 - **Wind sound:** Helmet wind that gets louder the faster you go (in "Sounds" tab)
 - **Setups:** New "Edit" button opens a setup file so you can change it by hand
+
+## Tricks (in "Experimental" tab)
+- **Superman:** Hold the button in the air and your rider grabs the seat and stretches out behind the bike
+- **Nac-nac:** Hold the button in the air and your rider swings a leg over the back of the bike. It picks the leg from your whip (right leg when whipping left, left leg when whipping right) and switches legs each time on straight jumps
+- Let go to come back early. Your rider also gets back on the bike by themselves before you land, and a trick won't start without enough air
+- **Goggle tear-off:** Press the button and your rider pulls a tear-off and throws it away. Works in first and third person, on the ground or in the air
+- **Dirt on your goggles:** Dirt builds up on your screen as you ride until you pull a tear-off. You pick how much and how fast
+- Superman and nac-nac are third person only, with the first person mod off
+- Tricks and tear-offs are only visual and only you can see them. They don't change how the bike rides
 
 ## Experimental
 - **Realistic dirt**, **Dirt depth** and **Loose dirt on slopes:** Extra detail and depth in the ground
@@ -25,6 +35,8 @@ MXS Remastered v1.8 OUT NOW - Experimental tab, replay controls, hill tilt, big 
 
 ## Bug fixes
 - Fixed big FPS drop on forest tracks like Pine Lake (tree and object shadows are only partly redrawn each frame now)
+- Fixed rear tire marks sometimes running along the side of the bike instead of under the tire
+- Fixed not being able to bind anything to D-pad up on some controllers
 - Fixed bike dirt disappearing
 - Fixed dirt going on bots in third person
 - Fixed hard landings flashing the screen
@@ -32,6 +44,7 @@ MXS Remastered v1.8 OUT NOW - Experimental tab, replay controls, hill tilt, big 
 - Fixed flannel skins with the untucked jersey
 - Fixed GoPro cameras and 3rd person lock not working in practice replays
 - Standings title now says "Standings" in the relative view too
+- Depth of field keeps your rider sharp in third person when focus is on Auto, and the blur looks cleaner
 - Brown dirt shade is darker
 
 # v1.7 | 2026-12-06

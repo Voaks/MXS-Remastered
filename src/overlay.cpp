@@ -2602,8 +2602,8 @@ const RowDef kRows[] = {
               "it, Esc cancels. Pick one the game doesn't use."),
     Toggle(kTabExperimental, nullptr,           "Nac-nac trick", &Config::nacTrick)
         .Help("Experimental. Hold the nac-nac's button in the air and your rider swings a leg over the back of the bike, hangs "
-              "off the side and looks back; let go and it swings back. The right leg the first time, the left the next, and "
-              "so on. It comes back by itself before you land, and only starts with enough air for it. Only a picture: the "
+              "off the side, the chest open and the head turned out to the side; let go and it swings back. Whipping left it's the right leg, whipping "
+              "right the left one; going straight, one and then the other. It comes back by itself before you land, and only starts with enough air for it. Only a picture: the "
               "bike rides just the same, and only you see it. In 3rd person, with the First person mod off. Pick the button below."),
     PadRow(kTabExperimental, nullptr,           "Nac-nac button", &Config::nacControl).Child()
         .Help("Hold it in the air for the nac-nac. Click it, then press any button, trigger or paddle on your "

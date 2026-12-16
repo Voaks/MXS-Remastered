@@ -1720,7 +1720,11 @@ int main(int argc, char** argv)
             const float air = InAir(trickTime);
             const float high = !tearOff && air > 0 && air < kAir ? kUpFeet * air - 0.5f * kGravityFeet * air * air : 0.0f;
             const V at{ 0.0, 1.8 + high, -39.0 * trickTime };
-            const Pose ride = Moved(Riding(42, { 0, 2.35, 1.15 }), Turn({ 1, 0, 0 }, 0), at);
+            // (MXCAM_TEST_WHIP: both jumps whipped, the nose to the left and the back wheel out to the right.)
+            static const bool whipScene = nacScene && getenv("MXCAM_TEST_WHIP");
+            const double along = (std::min)(1.0, (std::max)(0.0, double(air) / kAir)), whip = whipScene ? std::sin(3.14159265 * along) : 0.0;
+            const M bikeTurn = Turn({ 0, 1, 0 }, 35.0 * whip * whip) * Turn({ 0, 0, 1 }, 35.0 * std::sin(3.14159265 * (std::min)(1.0, 1.3 * along)) * (whipScene ? 1.0 : 0.0));
+            const Pose ride = Moved(Riding(42, { 0, 2.35, 1.15 }), bikeTurn, at);
             UseBike(steelTex);
             float model[16] = { 1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0,  0, float(at.y), float(at.z), 1 }, mv[16];
             Mul(view, model, mv);
@@ -1770,7 +1774,8 @@ int main(int argc, char** argv)
                     s.hands = (std::max)(s.hands, static_cast<float>(Apart(C(b) + V{ b ? 1.18 : -1.18, 0, 0 })));
                 if (b == 4 || b == 5) {  // (a boot: where it is across the bike)
                     const V d = V{ 0, -1.65, 0 };
-                    bootX[b - 4] = static_cast<float>(m[0] * d.x + m[3] * d.y + m[6] * d.z + t[0] - at.x);
+                    bootX[b - 4] = static_cast<float>(Dot(V{ m[0] * d.x + m[3] * d.y + m[6] * d.z + t[0], m[1] * d.x + m[4] * d.y + m[7] * d.z + t[1],
+                                                             m[2] * d.x + m[5] * d.y + m[8] * d.z + t[2] } - at, bikeTurn.x));
                     bootOff[b - 4] = static_cast<float>(Apart(C(b) + d));
                     if (b == 5) {
                         s.over = bootOff[0] > bootOff[1] ? bootX[0] : bootX[1];
@@ -3966,8 +3971,11 @@ int main(int argc, char** argv)
                 off = (std::max)(off, s.stays);
             }
             printf("    nac-nac: the boots' furthest across: %.2f ft on the first jump, %.2f on the second; the other boot %.4f\n", reached[0], reached[1], off);
-            Check(reached[0] < -1.5f && reached[1] > 1.5f, "nac-nac: the right leg over to the left, then the left leg over to the right");
-            Check(off < 0.03f, "nac-nac: the other boot stays on its peg");
+            if (getenv("MXCAM_TEST_WHIP"))
+                Check(reached[0] < -1.5f && reached[1] < -1.5f, "nac-nac: whipped to the left, the right leg both times");
+            else
+                Check(reached[0] < -1.5f && reached[1] > 1.5f, "nac-nac: the right leg over to the left, then the left leg over to the right");
+            Check(off < 0.25f, "nac-nac: the other boot stays on its peg");
         }
         Check(nacScene ? hands < 0.03f : hands > 1.5f, nacScene ? "nac-nac: the hands stay on the bars" : "superman: the hands leave the bars for the seat");
         Check(helmet < 1e-4f, "superman: the helmet's modelview is the game's again after it");

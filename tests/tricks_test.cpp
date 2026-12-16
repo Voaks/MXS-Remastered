@@ -186,12 +186,81 @@ int main(int argc, char** argv)
         Check(late < 0.001, "home before landing, let go whenever", late);
     }
 
+    // In the air or not: your rider's lean mid-jump reads as a landing for a tenth of a second (seen in the game, 4 to 6 m
+    // up), and the trick goes on through it; a real landing ends it at once, a bridge the heightmap hasn't got a little after.
+    printf("-- in the air\n");
+    {
+        const double dt = 1.0 / 120;
+        const auto Fly = [&](bool known, double from, double to, double late) {  // "rolling" from..to; the fall seen this late
+            tricks::Flight f;
+            tricks::Timing t;
+            double most = 0;
+            for (double now = 0; now < 2.6; now += dt) {
+                const double height = 0.2 + 12.0 * now - 4.9 * now * now, left = (12.0 + std::sqrt(144.0 + 4 * 4.9 * 0.2)) / 9.8 - now;
+                const bool rolling = now < late || (now >= from && now < to);
+                const bool air = tricks::StepFlight(f, dt, rolling, known, height);
+                tricks::Step(t, dt, now < 1.0, !air ? -1.0 : known ? left : 10.0);
+                if (now < 1.2)
+                    most = std::max(most, t.amount);
+            }
+            return most;
+        };
+        Check(Fly(true, 9, 9, 0.25) > 0.999, "a jump as it should be: all the way out", Fly(true, 9, 9, 0.25));
+        double least = 1;
+        for (double at = 0.2; at < 1.0; at += 0.05)
+            least = std::min(least, Fly(true, at, at + 0.11, 0.15));
+        Check(least > 0.85, "a false landing high up, at any moment: the trick goes on", least);
+        Check(Fly(false, 0.6, 0.71, 0.15) > 0.85, "with no heightmap either", Fly(false, 0.6, 0.71, 0.15));
+        tricks::Flight f;
+        for (int i = 0; i < 60; ++i)
+            tricks::StepFlight(f, dt, false, true, 3.0);
+        Check(!tricks::StepFlight(f, dt, true, true, 0.1), "a real landing: at once", 0);
+        double bridge = 0;
+        for (tricks::StepFlight(f, dt, false, true, 3.0); tricks::StepFlight(f, dt, true, true, 3.0) && bridge < 2;)
+            bridge += dt;
+        Check(bridge < 0.45, "on a bridge the heightmap hasn't got: a moment later (s)", bridge);
+        tricks::Flight riding;
+        bool air = false;
+        for (int i = 0; i < 600; ++i)
+            air = air || tricks::StepFlight(riding, dt, true, true, 0.05 + 0.3 * std::fabs(std::sin(i * 0.1)));
+        Check(!air, "riding along the ground: never", 0);
+    }
+
+    // Which way it's whipped: the bike turned and laid over in the air, flying any way there is, the bars turned as well.
+    printf("-- the whip\n");
+    const auto Smooth01 = [](double t) { t = std::min(1.0, std::max(0.0, t)); return t * t * (3.0 - 2.0 * t); };
+    for (int heading = 0; heading < 360; heading += 45)
+        for (int way = -1; way <= 1; ++way) {
+            tricks::Whip w;
+            int early = 0, full = 0;
+            for (int n = 0; n <= 80; ++n) {
+                const double t = n / 120.0, out = Smooth01((t - 0.10) / 0.6), over = Smooth01(t / 0.35);
+                // (Turned to the right is round -y; laid over to the right, its right side down.)
+                const M turn = Turn({ 0, 1, 0 }, heading - way * 45.0 * out) * Turn({ 1, 0, 0 }, 15) * Turn({ 0, 0, 1 }, -way * 40.0 * over);
+                const Pose p = Moved(Riding(42, { 0, 2.35, 1.15 }), turn, { 0, 0, 0 });
+                const tricks::Bones bones{ 9, kCentre, p.p, p.r, false };
+                tricks::Skeleton s;
+                tricks::Seat seat;
+                if (!tricks::Find(bones, s) || !tricks::FindSeat(bones, s, seat))
+                    Check(false, "the rider is found on its bike");
+                const V fly = Turn({ 0, 1, 0 }, heading) * V{ 0, 0, -39 };
+                const double v[3] = { fly.x, 12.0 - 32.0 * t, fly.z };
+                tricks::StepWhip(w, 5.0 + t, seat, v, 3.2808);
+                if (n == 24)
+                    early = tricks::WhipWay(w);
+            }
+            full = tricks::WhipWay(w);
+            if (early != way || full != way)
+                Check(false, "the way it's whipped", heading);
+        }
+    Check(true, "right, left and straight, told 0.2 s in and at the full of it");
+
     // The nac-nac, let go at any moment or held till the landing, off either side, in every stance, the bike turned and in both
     // layouts: the game's own pose at either end, the hands and the one boot where they are, nothing jolted, the leg round
     // the bike and not through it, and the two sides each other's mirror.
     printf("-- the nac-nac\n");
     for (const auto& stance : stances) {
-        double zero = 0, end = 0, planted = 0, stretch = 0, fast = 0, jolt = 0, spin = 0, body = 0, through = 9, overBy = 9, far = 0, look = 0, mirror = 0, late = 0;
+        double zero = 0, end = 0, planted = 0, stretch = 0, fast = 0, jolt = 0, spin = 0, body = 0, through = 9, overBy = 9, far = 0, look = 0, mirror = 0, late = 0, slid = 0, twist = 0, twistWas = 0, pivot = 0;
         const double dt = 1.0 / 240;
         for (int way = 0; way < 4; ++way) {
             const bool transposed = way >= 2;
@@ -247,7 +316,21 @@ int main(int argc, char** argv)
                             else if (t.amount <= 0)
                                 end = std::max(end, e);
                         }
-                        planted = std::max({ planted, Len(Palm(o, 0) - Palm(ride, 0)), Len(Palm(o, 1) - Palm(ride, 1)), Len(Sole(o, stay) - Sole(ride, stay)) });
+                        planted = std::max({ planted, Len(Palm(o, 0) - Palm(ride, 0)), Len(Palm(o, 1) - Palm(ride, 1)) });
+                        slid = std::max(slid, Len(Sole(o, stay) - Sole(ride, stay)));
+                        // (The leg on the peg: its thigh's turn about its own length against the hips - a hip gives some 50
+                        // degrees before it looks torn off - and how far the boot's turned on its peg.)
+                        const auto Twist = [&](const Pose& p) {
+                            const auto Of = [&](int c, int d) { double sum = 0; for (int k = 0; k < 3; ++k) sum += double(p.r[72 + c * 3 + k]) * p.r[(6 + stay) * 9 + d * 3 + k]; return sum; };
+                            const double w = std::sqrt(std::max(0.0, 1 + Of(0, 0) + Of(1, 1) + Of(2, 2))) / 2, a = 2 * std::atan2((Of(0, 2) - Of(2, 0)) / (4 * w + 1e-9), w) * 57.2958;
+                            return std::fabs(std::remainder(a, 360.0));
+                        };
+                        twist = std::max(twist, Twist(o));
+                        twistWas = std::max(twistWas, Twist(ride));
+                        double same = 0;
+                        for (int k = 0; k < 9; ++k)
+                            same += double(o.r[(4 + stay) * 9 + k]) * ride.r[(4 + stay) * 9 + k];
+                        pivot = std::max(pivot, std::acos(std::min(1.0, (same - 1) / 2)) * 57.2958);
                         for (int i = 0; i < 2; ++i) {
                             const auto Bone = [&](int b) { return V{ o.p[b * 3], o.p[b * 3 + 1], o.p[b * 3 + 2] }; };
                             stretch = std::max({ stretch, Len(Carry(o, 2 + i, C(i)) - Bone(i)), Len(Carry(o, 6 + i, C(4 + i)) - Bone(4 + i)),
@@ -295,16 +378,19 @@ int main(int argc, char** argv)
         printf("   %s\n", stance.name);
         Check(zero < 1e-4 && end < 1e-4, "it starts and ends at the game's own pose", std::max(zero, end));
         Check(late < 0.001, "home before landing, let go whenever", late);
-        Check(planted < 0.03, "the hands and the other boot stay where they are (ft)", planted);
+        Check(planted < 0.03, "the hands stay where they are (ft)", planted);
+        Check(slid > 0.1 && slid < 0.25, "the other boot stays on its peg, out to the end of it (ft)", slid);
+        Check(twist < std::max(50.0, twistWas + 5), "and its leg turned with the hips (deg against them)", twist);
+        Check(pivot > 15, "the boot round with it (deg)", pivot);
         Check(stretch < 0.02, "the joints hold together (ft)", stretch);
         Check(far > 1.6, "the leg's stretched out off the other side (ft)", far);
         Check(overBy > 0.6, "its boot goes over the fender (ft above it)", overBy);
         Check(through > 0.08, "and the leg not through the bike (ft its middle's off it)", through);
-        Check(look > 35 && look < 85, "the head looks back (deg)", look);
+        Check(look > 80 && look < 110, "the head looks out to the side (deg)", look);
         Check(fast < 40, "nothing rushes, on the shortest jump either (ft/s)", fast);
         Check(jolt < 800, "nothing jolts (ft/s^2)", jolt);
         Check(spin < 1400, "the leg doesn't snap over (deg/s)", spin);
-        Check(body < 400, "nor the rest of the rider (deg/s)", body);
+        Check(body < 450, "nor the rest of the rider (deg/s)", body);
         Check(mirror < 0.05, "the left leg's is the right leg's mirrored (ft)", mirror);
     }
 

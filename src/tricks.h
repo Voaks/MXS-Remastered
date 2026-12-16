@@ -30,6 +30,7 @@ bool Find(const Bones& bones, Skeleton& out);
 struct Seat {
     double grips[3] = {}, pegs[3] = {};                     // the middles between them
     double forward[3] = {}, up[3] = {}, across[3] = {};     // the bike's own (across: to the rider's right)
+    double footing[3] = {};                                 // across by the feet alone: the bars turned don't show in it
     double reach = 0;                                       // the pegs to the grips, in upper arms' lengths (about 3 on the bike)
     bool   onBike = false;                                  // both as far apart as they are on a bike (not thrown off it)
 };
@@ -53,6 +54,19 @@ bool Superman(const Bones& bones, const Skeleton& s, const Seat& seat, double am
 bool NacNac(const Bones& bones, const Skeleton& s, const Seat& seat, double amount, double home, double seconds, double side,
             float* position, float* rotation, HeadMove& head);
 
+// Which way your bike's whipped, or about to be: its nose to the side of the way it's flying, and how it's laid over,
+// which comes first. Fed once a frame. (The measures fitted on 4000 jumps of recorded races: a tenth to half a second
+// after takeoff it has 9 of 10 whips the right way, and 1 in 25 the wrong one.)
+struct Whip {
+    static constexpr int kPast = 32;
+    double past[kPast][3] = {};  // time, the nose's way off the flight's (degrees, + to the right), the lean (+ to the right)
+    int    count = 0;
+    double aside = 0, coming = 0;  // the nose's way off now; and what it's expected to come to
+};
+void StepWhip(Whip& w, double now, const Seat& seat, const double velocity[3], double unitsPerMetre);
+// 1: the nose to the right, the back wheel out to the left; -1 the other way; 0 straight.
+int WhipWay(const Whip& w);
+
 // How far into the trick, stepped once a frame. held: the trick's button. airLeft: seconds until the bike lands
 // (negative: not in the air). Only starts with time for it, and is back on the bike before landing, held or not.
 struct Timing {
@@ -72,6 +86,18 @@ constexpr double kTurnSeconds = 0.16;   // from standing still to full speed
 constexpr double kLandSpare   = 0.12;   // sat again this long before the wheels touch
 constexpr double kLeastAir    = 0.85;   // no trick started with less air than this left
 double Step(Timing& t, double dt, bool held, double airLeft);
+
+// Whether your bike's off the ground, for the tricks: what the rider's own movement says (rolling: no free fall in it),
+// checked against how high the wheels are. Your rider's lean in the air reads as a landing for a tenth of a second at a
+// time, and each of those ended the trick, metres up: with the wheels high that's only believed once it lasts.
+struct Flight {
+    double doubt = 1e9;  // how long it's said "rolling" with the wheels high (s)
+    bool   air = false;
+};
+constexpr double kHighUp = 1.0;          // the wheels this far over the ground (m): not rolling on it
+constexpr double kBelieveRolling = 0.4;  // ...unless it's said so for this long (a bridge, a ramp the heightmap hasn't got)
+constexpr double kBelieveUnknown = 0.15; // the same with no heightmap to tell the height by
+bool StepFlight(Flight& f, double dt, bool rolling, bool heightKnown, double height);
 
 // ---- The goggles' tear-off (Config::tearOff) ----
 // The left hand off the bar, up to the tab at the goggles' left end, a pull out to the side and a flick: a sheet of

@@ -89,6 +89,9 @@ struct JoyAxes {
 };
 JoyAxes g_joyAxes;
 int     g_joyAxesFor = -1;
+// Its hat's been seen at something else than 0 (let go, it's centred). Some pads show up here a second time
+// with nothing on them, all zeros: that's "up" for a hat, held for ever - and up couldn't be bound to anything.
+bool    g_joyHatReal = false;
 
 #endif
 
@@ -154,6 +157,7 @@ void LoadJoyAxes(int id)
 {
     g_joyAxes = JoyAxes{};
     g_joyAxesFor = id;
+    g_joyHatReal = false;
     JOYCAPSW caps{};
     if (!g_joyGetDevCaps || g_joyGetDevCaps(UINT_PTR(id), &caps, sizeof caps) != JOYERR_NOERROR)
         return;
@@ -179,7 +183,8 @@ bool ReadJoystick(int id, State& out)
         LoadJoyAxes(id);
     out.joy = true;
     out.joyButtons = info.dwButtons;
-    out.pov = info.dwPOV;
+    g_joyHatReal = g_joyHatReal || info.dwPOV != 0;
+    out.pov = g_joyHatReal ? info.dwPOV : JOY_POVCENTERED;
     const DWORD pos[6] = { info.dwXpos, info.dwYpos, info.dwZpos, info.dwRpos, info.dwUpos, info.dwVpos };
     for (int i = 0; i < 6; ++i) {
         if (!g_joyAxes.has[i]) {
