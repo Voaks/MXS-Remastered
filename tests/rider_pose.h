@@ -93,6 +93,33 @@ inline Pose Riding(double leanDeg, V hips)
     return o;
 }
 
+// The same with the body twisted and rolled, the bars turned (degrees) and the elbows up by more or less.
+inline Pose RidingAbout(double leanDeg, double twistDeg, double rollDeg, V hips, double steerDeg, double elbowUp)
+{
+    Pose o = Riding(leanDeg, hips);
+    const M torso = Turn({ 0, 1, 0 }, twistDeg) * Turn({ 0, 0, 1 }, rollDeg) * Turn({ 1, 0, 0 }, -leanDeg);
+    Set(o, 8, torso, hips);
+    const auto Bent = [](V from, V to, double one, double two, V bend) {  // (the elbow or knee)
+        V line = to - from;
+        const double d = std::min(Len(line), (one + two) * 0.999), along = (d * d + one * one - two * two) / (2 * d);
+        line = Unit(line);
+        return from + line * along + Unit(bend - line * Dot(bend, line)) * std::sqrt(std::max(0.0, one * one - along * along));
+    };
+    for (int i = 0; i < 2; ++i) {
+        const double side = i ? 1 : -1;
+        const V stem{ 0, 2.02, -0.90 }, grip = Turn({ 0, 1, 0.35 }, steerDeg) * (V{ side * 1.12, 2.02, -0.74 } - stem) + stem;
+        const V shoulder = torso * (C(2 + i) - C(8)) + hips, elbow = Bent(shoulder, grip, 0.9, 1.18, { side, elbowUp, 0 });
+        Set(o, 2 + i, Aim({ side, 0, 0 }, elbow - shoulder, { 0, 0, -1 }, { 0, -1, -0.3 }), shoulder);
+        // (The forearm by the elbow's hinge: never a flip of its own.)
+        const V x = Unit(grip - elbow), z = Unit(Cross(elbow - shoulder, grip - elbow));
+        Set(o, i, M{ x, Cross(z, x), z } * M{ { side, 0, 0 }, { 0, 1, 0 }, { 0, 0, side } }, elbow);
+        const V hip = torso * (C(6 + i) - C(8)) + hips, peg{ side * 0.55, -0.5, 0.45 }, knee = Bent(hip, peg, 1.328, 1.65, { side * 0.15, 0, -1 });
+        Set(o, 6 + i, Aim({ 0, -1, 0 }, knee - hip, { 0, 0, -1 }, { 0, 0.5, -1 }), hip);
+        Set(o, 4 + i, Aim({ 0, -1, 0 }, peg - knee, { 0, 0, -1 }, { 0, 0.3, -1 }), knee);
+    }
+    return o;
+}
+
 inline Pose Moved(const Pose& o, const M& m, V t)
 {
     Pose n{};

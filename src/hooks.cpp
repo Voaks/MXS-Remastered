@@ -181,6 +181,7 @@ const char* ModeName(GLenum mode)
 
 }  // namespace
 
+void RequestFrameDump() { g_dumpRequested = true; }
 bool IsDumping() { return g_frame.dumping && g_frame.dumpLines < kMaxDumpLines; }
 
 #ifdef _WIN32

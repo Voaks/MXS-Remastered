@@ -423,6 +423,8 @@ std::vector<TunableValue> Tunables(const Config& c)
         { L"Graphics",  L"RoostDust",            c.roostDust },
         { L"Graphics",  L"RoostEveryBike",       c.roostEveryBike ? 1.0 : 0.0 },
         { L"Graphics",  L"MotionBlur",           c.motionBlur },
+        { L"Graphics",  L"PanningBlur",          c.panBlur },
+        { L"Graphics",  L"PanningBlurRiding",    c.panBlurRiding ? 1.0 : 0.0 },
         { L"Graphics",  L"DepthOfField",         c.depthOfField },
         { L"Graphics",  L"DofFocus",             c.dofFocus },
         { L"Weather",   L"Weather",              static_cast<double>(c.weather) },
@@ -744,6 +746,8 @@ void CopyTunables(const Config& from, Config& to)
     to.roostDust            = from.roostDust;
     to.roostEveryBike       = from.roostEveryBike;
     to.motionBlur           = from.motionBlur;
+    to.panBlur              = from.panBlur;
+    to.panBlurRiding        = from.panBlurRiding;
     to.depthOfField         = from.depthOfField;
     to.dofFocus             = from.dofFocus;
     to.hidePitBoard         = from.hidePitBoard;
@@ -1208,6 +1212,8 @@ Config ParseConfig(const Config& base)
     c.roostDust        = Clamp(ReadDouble(L"Graphics", L"RoostDust", c.roostDust), 0.0, 1.0);
     c.roostEveryBike   = ReadInt(L"Graphics", L"RoostEveryBike", c.roostEveryBike) != 0;
     c.motionBlur       = ReadDouble(L"Graphics", L"MotionBlur", c.motionBlur);
+    c.panBlur          = ReadDouble(L"Graphics", L"PanningBlur", c.panBlur);
+    c.panBlurRiding    = ReadInt(L"Graphics", L"PanningBlurRiding", c.panBlurRiding ? 1 : 0) != 0;
     c.depthOfField     = ReadDouble(L"Graphics", L"DepthOfField", c.depthOfField);
     c.dofFocus         = ReadDouble(L"Graphics", L"DofFocus", c.dofFocus);
     // (HideHud, from before: the whole HUD - both of these.)
@@ -1349,6 +1355,7 @@ Config ParseConfig(const Config& base)
     c.bikeDirt             = Clamp(c.bikeDirt, 0.0, 1.0);
     c.riderDirt            = Clamp(c.riderDirt, 0.0, 1.0);
     c.motionBlur           = Clamp(c.motionBlur, 0.0, 1.0);
+    c.panBlur              = Clamp(c.panBlur, 0.0, 1.0);
     c.depthOfField         = Clamp(c.depthOfField, 0.0, 1.0);
     c.dofFocus             = Clamp(c.dofFocus, 0.0, 500.0);
     return c;

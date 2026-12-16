@@ -517,6 +517,8 @@ constexpr double kLensCurve = 2.2, kLensLeft = -0.46, kLensRight = 0.27;
 constexpr V3 kTabSeen{ -0.46, -0.06, -0.66 };
 constexpr V3 kLensSeen{ 0.0, -0.02, -0.62 };
 constexpr double kFilmWide = 0.27;
+// How near the shoulder the hand comes: this much (upper arms' lengths) over the arm folded shut, eased in over this.
+constexpr double kFoldLeast = 0.06, kFoldEase = 0.07, kFoldBack = 0.95;
 // Where the elbow points with the hand up there (out, down and a little back), and the wrist's turn round the forearm
 // at the tab and on the flick (radians): chosen by eye on the rider's own mesh.
 constexpr double kElbowOut = -1.0, kElbowUp = -0.8, kElbowBack = 0.6, kWristTab = -1.0, kWristFlick = 0.4;
@@ -599,10 +601,10 @@ bool TearOff(const Bones& b, const Skeleton& s, const Seat& seat, const HeadPose
         const double stood = 0.25 + 0.75 * Smooth((Dot(torsoT - Get(seat.pegs), up) / arm - 2.1) / 0.45);
         const double open = 8.0 * Rise(0.04, 0.40, 0.46, 0.68) - 9.0 * Rise(0.48, 0.74, 0.82, 1.26) + 4.0 * Swell(t, 1.06, kTearSeconds);
         const double over = 6.0 * Rise(0.02, 0.40, 0.50, 0.80) - 3.0 * Rise(0.54, 0.80, 0.86, 1.22) - 3.0 * Swell(t, 1.02, 1.58);
-        const double rise = 9.0 * Rise(0.00, 0.40, 0.48, 0.76) + 4.0 * Rise(0.60, 0.80, 0.86, 1.24) - 5.0 * Swell(t, 1.00, 1.60);
+        const double rise = 9.0 * Rise(0.00, 0.40, 0.48, 0.76) + 4.0 * Rise(0.60, 0.80, 0.86, 1.24) - 2.5 * Swell(t, 1.00, 1.60);
         turned = Turn(up, open * k) * Turn(forward, over * k) * Turn(across, rise * k);
         hips = hips + (across * (0.13 * Rise(0.08, 0.46, 0.54, 0.94) - 0.05 * Swell(t, 0.62, 1.24) - 0.04 * Swell(t, 1.10, kTearSeconds)) +
-                       up * (0.05 * Rise(0.02, 0.36, 0.66, 1.00) - 0.20 * Swell(t, 0.86, 1.50)) -
+                       up * (0.05 * Rise(0.02, 0.36, 0.66, 1.00) - 0.05 * Swell(t, 0.86, 1.50)) -
                        forward * (0.08 * Rise(0.10, 0.46, 0.84, 1.36) + 0.12 * Swell(t, 0.50, 1.06))) * (stood * arm * tear.share);
         // As far as the right arm and the legs reach: eased off from a tenth before they're straight.
         const struct { int joint; V3 end; double longest; } held[3] = {
@@ -671,9 +673,11 @@ bool TearOff(const Bones& b, const Skeleton& s, const Seat& seat, const HeadPose
     const V3 flicked = tab + (firstPerson ? Way(0.86, -0.22, -0.58) : Way(0.66, -0.28, -1.06));
     const V3 pulling = firstPerson ? Way(3.6, -0.3, -2.2) : Way(2.8, -0.4, -4.0), flicking = Way(-0.6, -1.6, 0.4);
     const double flickEnd = 0.86, over = 1.20;
-    // (Back from in front of the bars: over them, high, till it's above its grip, and down on that. Straight there, the
-    // hand and the forearm went through the lever and the bars.)
-    const V3 above = palmWas + (up * 0.62 - forward * 0.10 - across * 0.06) * arm, dropping = (up * -2.0 - across * 0.5) * arm;
+    // (Back from in front of the bars: over them, till it's above its grip and a little in front, and down on that. Straight
+    // there, the hand and the forearm went through the lever and the bars. No higher nor further back: that near the
+    // shoulder the arm folded shut, and crouched the elbow was thrown up and back behind it. The body dips only a little then
+    // for the same reason.)
+    const V3 above = palmWas + (up * 0.36 + forward * 0.22 - across * 0.06) * arm, dropping = (up * -1.0 - forward * 0.6 - across * 0.5) * arm;
     const V3 path = t < kTearGrab ? Glide(palmWas, {}, tab, {}, 0.0, kTearGrab, t) + Way(-0.22, 0.0, -0.10) * Swell(t, 0.0, kTearGrab)
                   : t < kTearPull ? tab
                   : t < kTearLetGo ? Glide(tab, {}, pulled, pulling, kTearPull, kTearLetGo, t)
@@ -687,43 +691,55 @@ bool TearOff(const Bones& b, const Skeleton& s, const Seat& seat, const HeadPose
     // ---- The arm after it: the shoulder a little up, the elbow out to the side and under the hand.
     const V3 shoulder = Joint(upper) + (up * 0.09 - across * 0.03) * (arm * off);
     const M3 upperR = RotationOf(b, upper), lowerR = RotationOf(b, lower);
-    const double full = arm + fore;
-    const double was = Length(palmWas - shoulderWas), most = std::max(0.97 * full, std::min(was, 1.1 * full));
-    V3 palm, elbow, pinch, apart;
-    M3 raised, reached;
-    for (int pass = 0; pass < 5; ++pass) {  // (where the fingertips are goes by how the arm turns: found in a few goes)
-        palm = Mix(palmWas, path - apart * tips, tear.share);
-        V3 line = palm - shoulder;
-        if (Length(line) > most) {
-            line = line * (most / Length(line));
-            palm = shoulder + line;
+    // (What goes to the path's end: a point fixed to the forearm, from the palm to the fingertips. So the arm's two lengths
+    // give its fold at once. It was found in a few goes, each from the last one's turn, and with the goggles near the
+    // shoulder - leaning over the bars, looking round - they didn't settle: the arm flipped over from frame to frame.)
+    const V3 palmOff = rest.palm[0] - At(b.centre, lower), tipsOff = Get(tear.pinch) * unit, endOff = Mix(palmOff, tipsOff, tips * tear.share);
+    const double two = Length(endOff), full = arm + two, was = Length(palmWas - shoulderWas), most = std::max(0.97 * full, std::min(was, 1.1 * full));
+    V3 end = Mix(palmWas, path, tear.share);
+    // (Nearer the shoulder than the arm folds: out ahead of the face, as far as it takes - eased into. On the way back,
+    // nothing to reach there, it goes by further off.)
+    {
+        const double back = Smooth((t - kTearLetGo) / 0.25) * off;
+        const double least = Mix((two - arm) + kFoldLeast * arm, kFoldBack * arm, back), ease = kFoldEase * arm, near = Length(end - shoulder);
+        if (near < least + ease) {
+            const double want = near > least - ease ? least + (near - least + ease) * (near - least + ease) / (4.0 * ease) : least;
+            const V3 out = HeadWay(headWas, Unit(V3{ -0.25, 0.25, -1.0 }));
+            end = shoulder + Unit(end - shoulder + out * (3.0 * (want - near)), out) * want;
         }
-        const V3 along = Unit(line);
-        const double d = std::min(Length(line), 0.9995 * full);
-        const double a = (d * d + arm * arm - fore * fore) / (2.0 * d), h = std::sqrt(std::max(0.0, arm * arm - a * a));
-        // (Which way the elbow points, round the line from the shoulder to the hand: from the game's own way, that
-        // swung along with the line, over to out and down.)
-        const V3 alongWas = Unit(palmWas - shoulderWas), low = Unit(across * kElbowOut + up * kElbowUp - forward * kElbowBack);
-        const V3 bendWas = Unit((elbowWas - shoulderWas) - alongWas * Dot(elbowWas - shoulderWas, alongWas), low);
-        const V3 bendNow = TurnTo(alongWas, along) * bendWas, bendLow = Unit(low - along * Dot(low, along), bendNow);
-        const double swing = std::atan2(Dot(Cross(bendNow, bendLow), along), Dot(bendNow, bendLow));
-        const V3 bend = Turn(along, swing * off) * bendNow;
-        elbow = shoulder + along * a + bend * h;
-        // (Each turned with the elbow's hinge, not the shortest way from how the game has it: the arm folds so far up
-        // that the shortest way is nearly half a turn, and it snapped over from one side to the other.)
-        const auto Hinged = [](V3 bone, V3 hinge) { const V3 x = Unit(bone), z = Unit(hinge - x * Dot(hinge, x)); return M3{ x, Cross(z, x), z }; };
-        const V3 hingeWas = Cross(elbowWas - shoulderWas, palmWas - elbowWas), hinge = Cross(elbow - shoulder, palm - elbow);
-        raised = Hinged(elbow - shoulder, hinge) * Transpose(Hinged(elbowWas - shoulderWas, hingeWas)) * upperR;
-        reached = Hinged(palm - elbow, hinge) * Transpose(Hinged(palmWas - elbowWas, hingeWas)) * lowerR;
-        // (The wrist: the palm in to the goggles, turned over on the flick. Round the forearm, from how the arm's fold has it.)
-        const double roll = kWristTab + (kWristFlick - kWristTab) * Smooth((t - kTearPull) / 0.28);
-        reached = Turn(Unit(palm - elbow), roll * off) * reached;
-        pinch = elbow + reached * (Get(tear.pinch) * unit);
-        apart = pinch - palm;
     }
+    V3 line = end - shoulder;
+    if (Length(line) > most) {
+        line = line * (most / Length(line));
+        end = shoulder + line;
+    }
+    const V3 along = Unit(line);
+    const double d = std::min(Length(line), 0.9995 * full);
+    const double a = (d * d + arm * arm - two * two) / (2.0 * d), h = std::sqrt(std::max(0.0, arm * arm - a * a));
+    // (Which way the elbow points, off the line from the shoulder to the hand: from where the game has it over to out and
+    // down. Both are out to the side, so it never has to choose a way round.)
+    const V3 alongWas = Unit(palmWas - shoulderWas), low = Unit(across * kElbowOut + up * kElbowUp - forward * kElbowBack);
+    const V3 foldWas = (elbowWas - shoulderWas) - alongWas * Dot(elbowWas - shoulderWas, alongWas), lowWas = Unit(low - alongWas * Dot(low, alongWas), up);
+    // (An arm held all but straight bends no way in particular: the lower way, as the hand's up.)
+    const V3 bendWas = Unit(foldWas + lowWas * (0.25 * arm * off * (1.0 - Smooth(Length(foldWas) / (0.3 * arm)))), lowWas);
+    // (Back where the game has it sooner than the rest: with the hand coming down past the shoulder, out and down is the
+    // way the whole arm points.)
+    const double down = off * (1.0 - Smooth((t - 0.90) / 0.25));
+    const V3 pole = bendWas * (1.0 - down) + low * down, bend = Unit(pole - along * Dot(pole, along), TurnTo(alongWas, along) * bendWas);
+    const V3 elbow = shoulder + along * a + bend * h;
+    // (Each turned with the elbow's hinge, not the shortest way from how the game has it: the arm folds so far up
+    // that the shortest way is nearly half a turn, and it snapped over from one side to the other.)
+    const auto Hinged = [](V3 bone, V3 hinge) { const V3 x = Unit(bone), z = Unit(hinge - x * Dot(hinge, x)); return M3{ x, Cross(z, x), z }; };
+    const V3 hingeWas = Cross(alongWas, bendWas), hinge = Cross(along, bend), reach = end - elbow;
+    const M3 raised = Hinged(elbow - shoulder, hinge) * Transpose(Hinged(elbowWas - shoulderWas, hingeWas)) * upperR;
+    M3 reached = Hinged(reach, hinge) * Transpose(Hinged(palmWas - elbowWas, hingeWas)) * lowerR;
+    // (The wrist: the palm in to the goggles, turned over on the flick. Round the forearm, from how the arm's fold has it.)
+    const double roll = kWristTab + (kWristFlick - kWristTab) * Smooth((t - kTearPull) / 0.28);
+    reached = Turn(Unit(reach), roll * off) * reached;
+    reached = TurnTo(reached * endOff, reach) * reached;  // (by the point that goes there, not the palm)
     Store(upper, raised, shoulder);
     Store(lower, reached, elbow);
-    Put(pinch, hand);  // (the film's end)
+    Put(elbow + reached * tipsOff, hand);  // (the film's end)
     return true;
 }
 

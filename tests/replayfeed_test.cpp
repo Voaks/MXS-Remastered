@@ -189,6 +189,21 @@ int main(int argc, char** argv)
     fed = Show(t0 + 4.0 * 128.0, 4.0);
     printf("    paused 4 s at 304 s: handed over to %.1f s\n", fed / 128.0);
     Check(std::fabs(fed - (t0 + 4.0 * 128.0)) < 2.0 * 128.0, "paused: it stays (no more than a little over)");
+    {  // How fast each goes there, though nothing moves (panning blur).
+        const double at = t0 + 4.0 * 128.0;
+        const std::vector<float> now = DrawnAt(at, world), before = DrawnAt(at - 12.8, world), after = DrawnAt(at + 12.8, world);
+        int asked = 0, right = 0;
+        double fastest = 0;
+        for (size_t i = 0; now.size() == before.size() && now.size() == after.size() && i + 2 < now.size(); i += 3) {
+            const double wx = (after[i] - before[i]) / 0.2, wz = (after[i + 2] - before[i + 2]) / 0.2;
+            double vx = 0, vz = 0;
+            ++asked;
+            fastest = std::fmax(fastest, std::hypot(wx, wz));
+            right += replayfeed::SpeedNear(now[i], now[i + 2], 3.2808, vx, vz) && std::hypot(vx - wx, vz - wz) < 8.0 ? 1 : 0;
+        }
+        printf("    paused: %d of %d riders' speeds told (the fastest %.1f ft/s)\n", right, asked, fastest);
+        Check(asked > 0 && fastest > 10.0 && right * 10 >= asked * 8, "paused: how fast they go there is known from the recording");
+    }
     fed = Show(120.0 * 128.0, 5.0);
     printf("    wound back to 120 s: handed over to %.1f s\n", fed / 128.0);
     Check(std::fabs(fed - 120.0 * 128.0) < 2.0 * 128.0, "wound back: handed over from there again");

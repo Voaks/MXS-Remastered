@@ -15,7 +15,7 @@ obj=obj/Linux
 mkdir -p "$out" "$obj"
 
 sources=(
-    camera replay terrain bike lobby_wheels timeofday log config postfx proc_hooks texfilter hooks
+    camera replay terrain bike lobby_wheels timeofday log logexport config postfx proc_hooks texfilter hooks
     overlay gamepad dab brake thunder sound_packs setups skins gamelog laptimer gamertags tilled tricks fingers stadiumlights standings replayfeed replayui
     linux/win32_compat linux/input_linux linux/paths_linux linux/fonts_linux linux/stb_impl linux/entry_linux
 )

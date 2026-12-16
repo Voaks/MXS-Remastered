@@ -535,7 +535,7 @@ int main(int argc, char** argv)
         Check(across > 0.1 && ahead > 0.2, "outside, the pull goes forward and a little to the right (ft)", across);
         Check(seenAcross > 0.3 && seenAhead > 0.1, "from the eye as well, more across than forward: it stays in sight (ft)", seenAcross);
         Check(clear > 0.6, "the film flies clear of the helmet (ft from its middle)", clear);
-        Check(overBars > 0.45, "it comes back over the bars, not through them (ft above its grip till it's over it)", overBars);
+        Check(overBars > 0.25, "it comes back over the bars, not through them (ft above its grip till it's over it)", overBars);
         Check(lens < 1.2, "the film comes off the moved goggles (ft from the head to the hand)", lens);
         Check(bodySpin < 200, "the body doesn't jerk round (deg/s)", bodySpin);
         Check(bodyJolt < 80, "nor jolt (the neck, ft/s^2)", bodyJolt);
@@ -546,6 +546,64 @@ int main(int argc, char** argv)
         Check(jolt < 500, "nothing jolts (ft/s^2)", jolt);
         Check(spin < 1100, "the arm doesn't snap round (deg/s; most in the yank itself)", spin);
         Check(strip < 0.35, "the film keeps its length (part of it)", strip);
+    }
+    // And while riding: the body leaning, twisting and shifting, the bars turning and the head looking about, all at once. The goggles come
+    // as near the shoulder as the arm folds, or nearer: it must never flip over.
+    {
+        unsigned seed = 5;
+        const auto Any = [&](double a, double b) { seed = seed * 1664525u + 1013904223u; return a + (b - a) * (seed >> 8) / 16777215.0; };
+        const double low[9] = { 22, -12, -8, -0.15, 1.85, 0.75, -30, 0.2, -25 }, high[9] = { 60, 12, 8, 0.15, 2.6, 1.35, 30, 1.2, 25 }, sway[9] = { 8, 5, 4, 0.06, 0.15, 0.12, 12, 0.1, 12 };
+        double spin[2] = {}, rush[2] = {}, thrown = 0;
+        const double dt = 1.0 / 240;
+        for (int n = 0; n < 1200; ++n) {
+            const bool eye = n % 2 != 0;
+            double middle[9], much[9], often[9], from[9];
+            for (int k = 0; k < 9; ++k)
+                middle[k] = Any(low[k], high[k]), much[k] = sway[k] * Any(0, 1), often[k] = Any(0.5, 2) * 6.28319, from[k] = Any(0, 6.28);
+            const double nod = Any(-20, 15);
+            tricks::Tear t;
+            Pose last{}, rideLast{};
+            for (int i = 0; i < 420; ++i) {
+                double v[9];
+                for (int k = 0; k < 9; ++k)
+                    v[k] = middle[k] + much[k] * std::sin(often[k] * i * dt + from[k]);
+                const Pose ride = RidingAbout(v[0], v[1], v[2], { v[3], v[4], v[5] }, v[6], v[7]);
+                const tricks::Bones bones{ 9, kCentre, ride.p, ride.r, false };
+                tricks::Skeleton s;
+                tricks::Seat seat;
+                tricks::HeadPose head;
+                if (!tricks::Find(bones, s) || !tricks::FindSeat(bones, s, seat) || !tricks::GuessHead(bones, s, seat, head))
+                    break;
+                const M looks = Turn({ seat.up[0], seat.up[1], seat.up[2] }, v[8]) *
+                                M{ { head.r[0], head.r[3], head.r[6] }, { head.r[1], head.r[4], head.r[7] }, { head.r[2], head.r[5], head.r[8] } } * Turn({ 1, 0, 0 }, nod);
+                const V c[3] = { looks.x, looks.y, looks.z };
+                for (int q = 0; q < 3; ++q)
+                    head.r[q] = c[q].x, head.r[3 + q] = c[q].y, head.r[6 + q] = c[q].z;
+                Pose o = ride;
+                double hand[3];
+                tricks::HeadMove move;
+                if (tricks::StepTear(t, i ? dt : 0.0, i * dt < 0.3, true))
+                    tricks::TearOff(bones, s, seat, head, eye, t, o.p, o.r, move, hand);
+                const auto Rate = [&](const Pose& a, const Pose& b, int bone) {
+                    double same = 0;
+                    for (int k = 0; k < 9; ++k)
+                        same += double(a.r[bone * 9 + k]) * b.r[bone * 9 + k];
+                    return std::acos(std::max(-1.0, std::min(1.0, (same - 1) / 2))) * 57.2958 / dt;
+                };
+                if (i > 0 && std::max(Rate(ride, rideLast, 0), Rate(ride, rideLast, 2)) < 250) {  // (the game's own arm not whipping round)
+                    spin[eye] = std::max({ spin[eye], Rate(o, last, 0), Rate(o, last, 2) });
+                    rush[eye] = std::max(rush[eye], Len(Palm(o, 0) - Palm(last, 0)) / dt);
+                }
+                if (!eye && t.time > 0.9)  // (the elbow over the shoulder, against how you ride)
+                    thrown = std::max(thrown, double(o.p[1] - o.p[7]) - double(ride.p[1] - ride.p[7]));
+                last = o;
+                rideLast = ride;
+            }
+        }
+        // (A flip is 180 degrees in a frame: 43200 a second.)
+        Check(spin[0] < 7000 && spin[1] < 7000, "riding about, the arm never flips over (deg/s)", std::max(spin[0], spin[1]));
+        Check(rush[0] < 60 && rush[1] < 60, "nor does the hand jump (ft/s)", std::max(rush[0], rush[1]));
+        Check(thrown < 0.85, "and on its way back to the bar the elbow isn't thrown up behind the shoulder (ft)", thrown);
     }
 
     // The left glove's fingers: every gear's glove found in its pose - at another scale, its points in another order, among

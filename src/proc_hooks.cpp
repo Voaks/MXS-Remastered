@@ -4979,6 +4979,7 @@ void WriteFlagReport()
 }
 
 bool g_logHeavyCasters = false;  // (F11: the heaviest held-back shadow casters of the next frame, logged)
+bool TraceRunning() { return g_trace != nullptr; }
 void StartTrace(double seconds)
 {
     g_flagReportFrame = g_frameNumber + 1;  // (and what's drawn around the flaggers, the next whole frame)
@@ -5802,14 +5803,16 @@ bool InverseAffine(const double m[16], double out[16]);
 // object: by how its copies move. A bike's part travels with its rider; a tuff block stays where it is while
 // a rider comes up to it and goes by. Counted up for the mesh, over every copy of it near any rider: a copy
 // that moved on a little since the frame before (a bike's), one still at the same spot though the rider
-// nearest it has come or gone by over a metre (an object's). Learnt from 6 m out, before it could be taken
+// nearest it has ridden on by over a metre (an object's). The same rider all along: paused in a replay with the
+// camera flown about, a rider going out of the picture left the next one - a flagger some metres off - nearest
+// to their bike, "gone by", and every part of it was an object's for good. Learnt from 6 m out, before it could be taken
 // for a bike's part (3 m). Nothing counted yet (all standing still, at the gate): a bike's if it leans at all
 // - an object without a collision shape is placed exactly upright. (Leaning alone isn't enough: the game moves
 // the ones with a shape, tuff blocks among them, as bodies, and they settle leaning on the ground.)
 struct BesideMesh {
     struct Copy {
         double at[3] = {};   // its origin in the world
-        double first = 0.0;  // m to the nearest rider when it was first at this spot
+        float first[3] = {}, rider[3] = {};  // where the rider nearest it was when it was first at this spot, and is now
     };
     GLuint   program = 0, vao = 0;
     DrawCall draw;
@@ -5822,7 +5825,7 @@ struct BesideMesh {
 };
 std::unordered_map<unsigned long long, BesideMesh> g_besideMeshes;
 
-bool BikeMesh(const DrawCall& draw, const GLfloat raw[16], double riderMetres)
+bool BikeMesh(const DrawCall& draw, const GLfloat raw[16], double riderMetres, const float rider[3])
 {
     static unsigned frame = ~0u;
     static bool haveView = false;
@@ -5873,7 +5876,8 @@ bool BikeMesh(const DrawCall& draw, const GLfloat raw[16], double riderMetres)
     }
     // (Off the vertical by more than 0.1 degrees; what rounding leaves an upright one is a hundredth of that.)
     mesh.leans = mesh.leans || length2 - along * along > length2 * (0.0017 * 0.0017);
-    copy.first = riderMetres;
+    std::copy(rider, rider + 3, copy.first);
+    std::copy(rider, rider + 3, copy.rider);
     const BesideMesh::Copy* before = nullptr;
     double nearest = (0.6 * u) * (0.6 * u);  // (further than that in a frame is another copy, or a reset)
     for (const BesideMesh::Copy& c : mesh.last) {
@@ -5886,9 +5890,13 @@ bool BikeMesh(const DrawCall& draw, const GLfloat raw[16], double riderMetres)
         }
     }
     if (before && nearest < (0.02 * u) * (0.02 * u)) {
-        copy.first = before->first;
+        const auto Apart = [](const float a[3], const float b[3]) {
+            return std::sqrt(static_cast<double>((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2])));
+        };
+        if (Apart(rider, before->rider) < 1.5 * u)  // (else another rider's the nearest now: from here on)
+            std::copy(before->first, before->first + 3, copy.first);
         std::copy(before->at, before->at + 3, copy.at);  // (the spot it was first at: not crept away from)
-        if (std::fabs(riderMetres - copy.first) > 1.0)
+        if (Apart(rider, copy.first) > 1.0 * u)
             ++mesh.still;
     } else if (before) {
         ++mesh.moving;
@@ -5924,11 +5932,12 @@ bool BikeOrRiderDraw(const DrawCall& draw, const ProgramModelview& mv)
     bool bikeOrRider = skin && skin->bones != 0;
     if (!bikeOrRider) {
         static unsigned hipsFrame = ~0u;
-        static float hips[64][3];
+        static float hips[64][3], hipsWorld[64][3];
         static int hipsCount = 0;
         if (hipsFrame != g_frameNumber) {
             hipsFrame = g_frameNumber;
             hipsCount = postfx::LastRiderHipsEye(hips, 64);
+            postfx::LastRiderHipsWorld(hipsWorld, 64);
         }
         const GLfloat* m = mv.uploaded;
         float at[3] = { m[12], m[13], m[14] };  // (its origin; its box's middle if measured)
@@ -5957,12 +5966,17 @@ bool BikeOrRiderDraw(const DrawCall& draw, const ProgramModelview& mv)
         }
         if (small) {
             float nearest2 = 1e12f;
+            int nearest = 0;
             for (int h = 0; h < hipsCount; ++h) {
                 const float dx = at[0] - hips[h][0], dy = at[1] - hips[h][1], dz = at[2] - hips[h][2];
-                nearest2 = std::min(nearest2, dx * dx + dy * dy + dz * dz);
+                const float d2 = dx * dx + dy * dy + dz * dz;
+                if (d2 < nearest2) {
+                    nearest2 = d2;
+                    nearest = h;
+                }
             }
             const double metres = std::sqrt(static_cast<double>(nearest2)) / 3.2808;
-            const bool bike = BikeMesh(draw, mv.raw, metres);  // (asked out to 6 m: it learns there)
+            const bool bike = BikeMesh(draw, mv.raw, metres, hipsWorld[nearest]);  // (asked out to 6 m: it learns there)
             bikeOrRider = bike && metres < 3.0;
         }
     }
@@ -8126,6 +8140,7 @@ struct TearState {
     // Where your helmet is drawn (third person): off your torso bone, in the world.
     bool     haveHelmet = false;
     unsigned helmetFrame = 0;
+    double   helmetOff = 0;            // how far its middle is from your head's (the nearest of that frame's)
     double   helmetFrom[3] = {}, helmetTurn[9] = {};
     double   torso[3] = {}, torsoAt = -1, velocity[3] = {};  // your rider's speed, off its own torso
     // The sheets of film: the one in the hand, and those flying.
@@ -8344,6 +8359,14 @@ void TearFrame(const Config& cfg, double now, double dt)
     postfx::SetGoggleDirt(t.ready ? t.dirt : 0.0, 1 + t.pulled % 40, off * off * (3.0 - 2.0 * off));
 }
 
+// A tear-off on in third person: your speed kept up to date. (It stood at what it was as the button was pressed, and turning
+// or braking the helmet, and the hand going to it, were looked for where you'd have been.)
+void TearMotion()
+{
+    if (TearWanted() && g_tear.third && g_trick.have && camera::ContentTime() - g_trick.seenAt < 0.3)
+        TrickMotion();
+}
+
 // Once a frame, at its end: the button, and whether you're in the air.
 void TrickFrame(const Config& cfg)
 {
@@ -8383,6 +8406,7 @@ void TrickFrame(const Config& cfg)
             if (!TearWanted())
                 TrickForget();
         }
+        TearMotion();
         k.airLeft = -1;
         return;
     }
@@ -8397,6 +8421,8 @@ void TrickFrame(const Config& cfg)
             } else if (!k.watch || now - k.seenAt > 0.3) {
                 TrickForget();  // (nothing to follow: no work in the draws)
             }
+        } else {
+            TearMotion();
         }
         k.airLeft = -1;
         k.airFor = rolling ? 0.0 : k.airFor + dt;
@@ -8735,6 +8761,18 @@ void TrickHelmet(const SkinnedProgram& skin, const DrawCall& draw)
     }
     if (tearing) {  // (where it is, for the hand to go to the goggles: the next frame's pose)
         TearState& t = g_tear;
+        double from[3], apart2 = 0;
+        for (int i = 0; i < 3; ++i) {
+            from[i] = model[12 + i] - (k.torso[i] + k.velocity[i] * since);
+            apart2 += (from[i] - t.helmetFrom[i]) * (from[i] - t.helmetFrom[i]);
+        }
+        // (Crouched over the bars, they and the number plate are as near your head as that: the hand went to them, the
+        // last one drawn. The nearest of a frame it is - and what isn't placed as that is, isn't on your head.)
+        const bool known = t.haveHelmet && g_frameNumber - t.helmetFrame < 30, same = known && apart2 < (0.12 * u) * (0.12 * u);
+        if (known && !same && off >= t.helmetOff - 0.03)
+            return;
+        if (!same || t.helmetFrame != g_frameNumber || off < t.helmetOff)
+            t.helmetOff = off;
         t.haveHelmet = true;
         t.helmetFrame = g_frameNumber;
         for (int c = 0; c < 3; ++c) {
@@ -8742,8 +8780,7 @@ void TrickHelmet(const SkinnedProgram& skin, const DrawCall& draw)
             for (int r = 0; r < 3; ++r)
                 t.helmetTurn[r * 3 + c] = model[c * 4 + r] / std::max(scale, 1e-9);
         }
-        for (int i = 0; i < 3; ++i)
-            t.helmetFrom[i] = model[12 + i] - (k.torso[i] + k.velocity[i] * since);
+        std::copy(from, from + 3, t.helmetFrom);
     }
     if (!k.moved)
         return;
@@ -12170,6 +12207,7 @@ void FlushSeeThroughDepth()
 }
 
 bool NoteDrawInner(const DrawCall& draw, bool timed);
+void NotePanDraw(const DrawCall& draw);
 bool NoteDrawTimed(const DrawCall& draw);
 bool NoteDraw(const DrawCall& draw)
 {
@@ -12191,8 +12229,43 @@ bool NoteDraw(const DrawCall& draw)
     return drawIt;
 }
 
+// Panning blur: the draw about to be made is the followed rider's (or their bike's) - made again into their mask
+// right after it (DrawDone), everything set for it still as it was.
+DrawCall g_panDraw;
+bool     g_panDrawOn = false;
+void NotePanDraw(const DrawCall& draw)
+{
+    const auto mv = g_programModelview.find(g_program);
+    if (mv == g_programModelview.end() || mv->second.frame != g_frameNumber || mv->second.kind != ModelviewKind::Scene ||
+        mv->second.transposed || !HasTranslation(mv->second.uploaded))
+        return;
+    const GLfloat* m = mv->second.uploaded;
+    float at[3] = { m[12], m[13], m[14] };
+    const SkinnedProgram* skin = FindSkinned(g_program);
+    if (skin && skin->bones != 0 && skin->positions > 0) {  // (a rider's bones are placed in the world: by the first of them)
+        const GLfloat* b = skin->position;
+        for (int r = 0; r < 3; ++r)
+            at[r] = m[r] * b[0] + m[4 + r] * b[1] + m[8 + r] * b[2] + m[12 + r];
+    }
+    if (!postfx::PanSubjectNear(at) || !BikeOrRiderDraw(draw, mv->second))
+        return;
+    if (!real_glDrawElements)
+        real_glDrawElements = reinterpret_cast<PFN_DrawElements>(GetRealGLFunction("glDrawElements"));
+    if (!real_glDrawArrays)
+        real_glDrawArrays = reinterpret_cast<PFN_DrawArrays>(GetRealGLFunction("glDrawArrays"));
+    g_panDraw = draw;
+    g_panDrawOn = true;
+}
+
 void DrawDone()
 {
+    if (g_panDrawOn) {
+        g_panDrawOn = false;
+        if (postfx::BeginPanMask()) {
+            Replay(g_panDraw);
+            postfx::EndPanMask();
+        }
+    }
     if (g_trickDraw)
         TrickDrawDone();
     if (g_fingersOn)
@@ -12539,6 +12612,8 @@ bool NoteDrawInner(const DrawCall& draw, bool timed)
         Part(5);
         PaintWet();
         PaintModelLook(draw);
+        if (g_depthWrites && postfx::WantsPanMask())
+            NotePanDraw(draw);
         Part(6);
         return true;
     }

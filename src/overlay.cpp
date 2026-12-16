@@ -49,6 +49,7 @@
 #include "gamepad.h"
 #include "hooks.h"
 #include "log.h"
+#include "logexport.h"
 #include "gamelog.h"
 #include "gamertags.h"
 #include "laptimer.h"
@@ -2681,6 +2682,14 @@ const RowDef kRows[] = {
         .Help("How high above the rider the camera sits."),
     Slider(kTabReplay, nullptr,           "Pitch",                &Config::replayPitchDeg,   -10.0, 45.0,  0.5,    1.0,    1, "\xB0")
         .Help("How far the camera looks down. Negative looks up."),
+    Slider(kTabReplay, "PANNING SHOT",     "Panning blur",         &Config::panBlur,          0.0,   1.0,   0.01,   100.0,  0, "%", "Off")
+        .Help("A photographer's panning shot: a slow shutter that follows the rider. The rider and bike stay "
+              "sharp while everything behind them streaks past, more the faster they go. In replays and races "
+              "you watch, best from the side (the free camera). It follows the rider nearest the middle of the "
+              "screen. Not in first person or on the GoPro cameras. Needs the shaders on."),
+    Toggle(kTabReplay, nullptr,            "Also while riding",    &Config::panBlurRiding)
+        .Help("Panning blur on your own rider too while you ride in third person, not just in replays and races "
+              "you watch."),
     // ======== GAMEPLAY ========
     Toggle(kTabGameplay, "HUD",           "Hide pit board",            &Config::hidePitBoard)
         .Help("Hides the game's pit board (the board the hand holds out, and what's written on it) "
@@ -3951,6 +3960,10 @@ bool RowInactive(const RowDef& def, const Config& cfg)
     if ((def.tab == kTabFirstPerson || lookOffset) && !cfg.enabled && def.flag != &Config::enabled && !lookRow &&
         def.number != &Config::hillTilt)  // (the third person hill tilt works with the mod off)
         return true;  // the first person mod is off
+    if (def.number == &Config::panBlur)
+        return !cfg.shaders;
+    if (def.flag == &Config::panBlurRiding)
+        return !cfg.shaders || cfg.panBlur <= 0.0;
     if (def.tab == kTabReplay && (def.number || def.option)) {  // a replay camera's settings, while it's off
         const bool chase = def.number == &Config::replayDistance || def.number == &Config::replayHeight ||
                            def.number == &Config::replayPitchDeg;
@@ -4643,7 +4656,8 @@ void BuildPanel(int screenWidth, int screenHeight, const Input& in, double now)
             ClearSearch();
         }
         // (Ten tabs: each as tall as fits above the patch notes' button, at most as before.)
-        const float notesTop = buttonsY - S(22) - LineHeight(kFontSmall) - S(16) - 2 * LineHeight(kFontSmall) - S(4) - S(22) - S(34);
+        const float logsH = S(34), creditGap = S(14) + logsH + S(12);  // (EXPORT LOGS between CLOSE and the credit)
+        const float notesTop = buttonsY - creditGap - LineHeight(kFontSmall) - S(16) - 2 * LineHeight(kFontSmall) - S(4) - S(22) - S(34);
         const float top = boxY + S(4);
         const float itemH = std::fmin(S(48), std::floor((notesTop - S(8) - top) / kTabCount)), barH = itemH - S(5);
         {
@@ -4677,7 +4691,7 @@ void BuildPanel(int screenWidth, int screenHeight, const Input& in, double now)
             Marker(sideX - S(12), std::round(top + g_panel.tabBar * itemH), barH);
         // Under the tabs, at the bottom: the patch notes' button, the keys, and the credit.
         const float lh = LineHeight(kFontSmall);
-        const float creditY = buttonsY - S(22) - lh;
+        const float creditY = buttonsY - creditGap - lh;
         {
             const char* label = "WHAT'S NEW";
             const float bh = S(34), bw = sideW, bx = sideX, by = creditY - S(16) - 2 * lh - S(4) - S(22) - bh;
@@ -4696,6 +4710,36 @@ void BuildPanel(int screenWidth, int screenHeight, const Input& in, double now)
                  g_panel.notes || hot ? White(1.0f) : kLabel, S(2));
             OfferHelp("Every update's patch notes, newest first. Click a tab to go back to the settings.", by, by + bh, bx, bw,
                       hot, false);
+        }
+        // EXPORT LOGS (logexport.h), right over CLOSE; once there's a zip, FOLDER beside it.
+        {
+            const float by = buttonsY - S(14) - logsH;
+            const auto SideButton = [&](float bx, float bw, const char* label, bool lit, const char* help) {
+                const bool hot = in.Inside(bx, by, bw, logsH);
+                RoundedRect(bx - thin, by - thin, bw + 2 * thin, logsH + 2 * thin, S(5) + thin,
+                            lit ? kAccent : (hot ? kOutline : Dark(66, 66, 72, 1.0f)));
+                RoundedRect(bx, by, bw, logsH, S(5), lit ? Accent(60, 10, 14, 1.0f) : Dark(30, 30, 33, 1.0f));
+                Text(kFontSmall, bx + std::round((bw - TextWidth(kFontSmall, label, S(2))) * 0.5f), by + std::round((logsH - lh) * 0.5f),
+                     label, lit || hot ? White(1.0f) : kLabel, S(2));
+                OfferHelp(help, by, by + logsH, bx, bw, hot, false);
+                return hot && in.pressed;
+            };
+            const bool busy = logexport::Busy();
+#ifdef _WIN32
+            const bool folder = logexport::HaveZip();
+#else
+            const bool folder = false;
+#endif
+            const float folderW = folder ? S(94) : 0.0f, exportW = folder ? sideW - folderW - S(8) : sideW;
+            if (SideButton(sideX, exportW, busy ? "EXPORTING..." : "EXPORT LOGS", busy,
+                           "Something wrong? Click this right after it happens, then send the zip. It puts every log and report "
+                           "of the mod, your settings, pictures of the game as it is now and the game's own log into "
+                           "MXS_REMASTERED_logs.zip. There's always just the one zip: click again and it's updated. No need "
+                           "to press F10 or F11 first."))
+                logexport::Start(now);  // (at it already: nothing more)
+            if (folder && SideButton(sideX + sideW - folderW, folderW, "FOLDER", false,
+                                     "Opens the folder with the exported logs, MXS_REMASTERED_logs.zip selected."))
+                logexport::ShowInFolder();
         }
         char hint[64];
         snprintf(hint, sizeof hint, "%s TO CLOSE", KeyName(cfg.menuKey));
@@ -5754,6 +5798,8 @@ void BuildPanel(int screenWidth, int screenHeight, const Input& in, double now)
             Text(kFontSmall, boxX, ry, hint, White(1.0f), S(1));
         } else if (now < g_panel.statusUntil) {
             Text(kFontSmall, boxX, ry, g_panel.status, White(1.0f), S(1));
+        } else if (const char* logs = logexport::Status(now); logs[0]) {
+            Text(kFontSmall, boxX, ry, logs, White(1.0f), S(1));
         } else {
             Text(kFontSmall, boxX, ry, readout, kInfo, S(1));
         }
@@ -10196,6 +10242,7 @@ void OverlayFrame(HDC dc)
     NoteMouseActivity();
     setups::Update(window, now);  // (a setup being loaded or saved: its command typed along)
     replayui::Frame(window, now);  // (the replay controls: the game's keys and console worked along, in a replay)
+    logexport::Update(now);        // (the menu's EXPORT: its zip made once the dump and the trace are written)
     gamelog::Poll(now);            // (the game's own log: a track reloaded, a rejoin - see gamelog.h)
     LapTimerUpdate(now);           // (timed with the menu open too)
     UpdateFullscreenWindow(window, cfg.fullscreenWindow);
@@ -10244,6 +10291,8 @@ void OverlayFrame(HDC dc)
         // (Shown with a change made - its CANCEL button - or with the DEFAULTS question up.)
         if (GetEnvironmentVariableA("MXCAM_TEST_MENU_DIRTY", nullptr, 0) > 0)
             g_panel.dirty = true;
+        if (GetEnvironmentVariableA("MXCAM_TEST_EXPORT_LOGS", nullptr, 0) > 0)  // (EXPORT pressed at once)
+            logexport::Start(now);
         if (GetEnvironmentVariableA("MXCAM_TEST_MENU_ASK_DEFAULTS", nullptr, 0) > 0)
             g_panel.askDefaults = true;
         if (GetEnvironmentVariableA("MXCAM_TEST_MENU_ASK_COPY", nullptr, 0) > 0) {

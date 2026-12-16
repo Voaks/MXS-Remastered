@@ -33,6 +33,7 @@ const HookEntry* GetHookTable(size_t& count);
 
 // Frame dump, shared with the extension wrappers in proc_hooks.cpp.
 bool IsDumping();
+void RequestFrameDump();  // (the next whole frame, as the dump key does)
 void DumpCall(const char* format, ...);
 
 // Called for every function the game fetches through wglGetProcAddress (OpenGL 2.0+ and
@@ -105,6 +106,8 @@ bool GameShifterKey(unsigned long long& key);
 // Writes the last 15 s of per-frame camera data to MXS_REMASTERED_trace.csv, then keeps recording for
 // the given number of seconds.
 void StartTrace(double seconds);
+// Still recording it.
+bool TraceRunning();
 
 // Racing flags (Config::racingFlags): the flags a flagger is waving (lately), as bits - kFlagYellow,
 // kFlagWhite, kFlagCheckered. From the tracks' 3D flaggers (their scripts pose a flag waving, idle, crossed

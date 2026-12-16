@@ -3470,6 +3470,92 @@ void main()
 }
 )GLSL";
 
+// ---- Panning blur: a slow shutter following a rider (postfx.cpp: PanFrame) --------------------
+// The scene with, in alpha, what each pixel is: 1 the background, 0.7 the background right beside the rider
+// (blurred, but its colour not taken into any streak: the rider's edge is smoothed into it), 0.4 to 0 the rider
+// (0: all sharp, 0.4: not at all - their outline a little of both).
+constexpr const char* kPanPrepare = R"GLSL(
+uniform sampler2D u_src;
+uniform sampler2D u_depth;
+uniform sampler2D u_mask;       // the rider's own draws alone, their depth
+uniform sampler2D u_ownDepth;   // the see-through draws' (a tree in front of the rider)
+uniform float u_ownDepthOn;
+uniform float u_metre;
+
+bool Rider(ivec2 at)
+{
+    at = clamp(at, ivec2(0), textureSize(u_depth, 0) - 1);
+    float m = texelFetch(u_mask, at, 0).r;
+    if (m >= 0.9999999)
+        return false;
+    float rider = LinearZ(m), scene = LinearZ(texelFetch(u_depth, at, 0).r);
+    if (scene < rider - 0.006 * rider - 0.02 * u_metre)
+        return false;  // (something solid in front)
+    return u_ownDepthOn < 0.5 || LinearZ(texelFetch(u_ownDepth, at, 0).r) > rider - 4.0 * u_metre;  // (dust round them is no tree in front)
+}
+
+void main()
+{
+    ivec2 at = ivec2(gl_FragCoord.xy);
+    float n = (Rider(at + ivec2(1, 0)) ? 1.0 : 0.0) + (Rider(at - ivec2(1, 0)) ? 1.0 : 0.0) +
+              (Rider(at + ivec2(0, 1)) ? 1.0 : 0.0) + (Rider(at - ivec2(0, 1)) ? 1.0 : 0.0);
+    float what = Rider(at) ? 0.4 * (1.0 - min((n + 3.0) / 4.0, 1.0)) : n > 0.5 ? 0.7 : 1.0;
+    o_color = vec4(Finite(texelFetch(u_src, at, 0).rgb), what);
+}
+)GLSL";
+
+// Each pixel streaked along the way it goes over the picture while the shutter's open, the camera turning with
+// the rider: what stands still at p moves by -(camera's velocity + turning x p) in it. Drawn twice: samples
+// along the whole streak, then samples across the gap between two of those - the streak smooth, no grain.
+constexpr const char* kPan = R"GLSL(
+uniform sampler2D u_src;       // (kPanPrepare's)
+uniform sampler2D u_depth;
+uniform sampler2D u_ownDepth;
+uniform float u_ownDepthOn;
+uniform vec3  u_move;          // the camera's own movement while it's open, view space
+uniform vec3  u_turn;          // its turning (radians about each axis)
+uniform float u_longest;       // the longest streak, a share of the picture's width
+uniform float u_aspect;
+uniform float u_span;          // the share of the streak the samples cover
+uniform int   u_samples;
+uniform float u_last;
+
+void main()
+{
+    ivec2 at = ivec2(gl_FragCoord.xy);
+    vec4 c = texelFetch(u_src, at, 0);
+    float sharp = c.a < 0.55 ? 1.0 - c.a / 0.4 : 0.0;
+    float left = u_last > 0.5 ? 1.0 : c.a;
+    if (sharp > 0.99) {
+        o_color = vec4(c.rgb, left);
+        return;
+    }
+    float d = texelFetch(u_depth, at, 0).r;
+    if (u_ownDepthOn > 0.5)
+        d = min(d, texelFetch(u_ownDepth, at, 0).r);
+    vec3 p = ViewPos(v_uv, min(d, 0.9999999));
+    float z = max(-p.z, 1e-3);
+    vec3 m = u_move + cross(u_turn, p);
+    vec2 step2 = 0.5 * vec2(u_proj[0][0], u_proj[1][1]) * (m.xy * z + p.xy * m.z) / (z * z);
+    float len = length(step2 * vec2(1.0, 1.0 / u_aspect));
+    if (len > 1e-6)
+        step2 *= u_longest * (1.0 - exp(-len / u_longest)) / len;  // (eased up to the longest)
+    step2 *= u_span;
+    vec3 sum = c.rgb * 0.001;
+    float total = 0.001;
+    for (int i = 0; i < u_samples; ++i) {
+        vec2 uv = v_uv + step2 * ((float(i) + 0.5) / float(u_samples) - 0.5);
+        if (!OnScreen(uv))
+            continue;
+        vec4 s = textureLod(u_src, uv, 0.0);
+        float w = smoothstep(0.85, 0.99, s.a);
+        sum += s.rgb * w;
+        total += w;
+    }
+    o_color = vec4(mix(sum / total, c.rgb, sharp), left);
+}
+)GLSL";
+
 // ---- Grade: bloom, rays, exposure, saturation, contrast, vignette -> display (luma in alpha) -
 constexpr const char* kGrade = R"GLSL(
 uniform sampler2D u_src;

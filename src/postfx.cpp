@@ -475,7 +475,7 @@ struct Program {
 };
 
 enum ProgramId { kLighting, kComposite, kBloomDown, kBloomUp, kRays, kFocus, kDof, kDofMerge, kMotion, kGrade,
-                 kFinal, kStamp, kDofDown, kDofPost, kProgramCount };
+                 kFinal, kStamp, kDofDown, kDofPost, kPanPrepare, kPan, kProgramCount };
 
 struct ProgramSource {
     const char* name;
@@ -487,6 +487,7 @@ const ProgramSource kSources[kProgramCount] = {
     { "dof", shaders::kDof },             { "dof merge", shaders::kDofMerge },   { "motion blur", shaders::kMotion },
     { "grade", shaders::kGrade },         { "final", shaders::kFinal },          { "tire marks", shaders::kStamp },
     { "dof down", shaders::kDofDown },    { "dof smooth", shaders::kDofPost },
+    { "panning blur", shaders::kPanPrepare }, { "panning streaks", shaders::kPan },
 };
 
 struct Target {
@@ -509,6 +510,8 @@ struct Resources {
     GLuint  skyShotFbo = 0, seeShotFbo = 0;        // (their images' framebuffers: copied in by a blit)
     GLuint  terrainFbo = 0, terrainDepth = 0;      // depth when the terrain pass ended
     GLuint  seeFbo = 0, seeDepth = 0, seeShot = 0;  // depth and image at the first see-through draw (SnapshotSeeThrough)
+    GLuint  panFbo = 0, panDepth = 0;              // panning blur: the rider it follows alone (BeginPanMask; made when first wanted)
+    int     panWidth = 0, panHeight = 0;
     GLuint  ownFbo = 0, ownDepth = 0;              // the see-through draws again, depth only (BeginSeeThroughDepth)
     bool    ownOk = false;                         // (its framebuffer complete)
     GLuint  sampleFbo = 0, sampleDepth = 0;        // that depth, downsampled, to read back
@@ -592,6 +595,7 @@ struct Frame {
     bool   seeTried = false, seeShot = false;  // and at the first see-through draw after it (SnapshotSeeThrough)
     bool   ownDepth = false;                   // the see-through draws' own depth drawn (BeginSeeThroughDepth)
     signed char ownWanted = -1;                // and wanted this frame (WantsSeeThroughDepth: -1 not asked yet)
+    signed char panMask = -1;                  // panning blur's rider mask: -1 not begun, 0 can't be, 1 drawn into
     bool   terrainDone = false;                // the game's terrain pass over this frame (TerrainPassDone called)
     bool   haveView = false;
     double raw[16] = {}, rendered[16] = {};
@@ -6128,6 +6132,10 @@ int OtherHeadlights(Vec3* positions, Vec3* forwards, Vec3* ups, double* powers, 
 // the held-back shadow casters are drawn: your wheels the game didn't draw are cast with them.
 double g_applyNow = 0;
 
+bool PanBlur(const Config& cfg, const double V[16], const Target*& current, int w, int h);  // (panning blur, below)
+
+bool PanBlur(const Config& cfg, const double V[16], const Target*& current, int w, int h);  // (panning blur, below)
+
 void UnderstandScene()
 {
     const double now = Seconds();
@@ -8685,7 +8693,8 @@ void Render(int w, int h)
     double viewProj[16];
     MatMul(P, V, viewProj);
     const Vec3 forward = Normalize(EyeToWorld(V, Vec3{ 0, 0, -1 }));
-    if (cfg.motionBlur > 0.0 && depthOk && g_motion.valid) {
+    const bool panning = depthOk && PanBlur(cfg, V, current, w, h);
+    if (cfg.motionBlur > 0.0 && depthOk && g_motion.valid && !panning) {
         const double moved = Length(eye - g_motion.eye);
         const double turned = std::acos(Clamp(Dot(forward, g_motion.forward), -1.0, 1.0)) * kRadToDeg;
         double invViewProj[16], reproj[16];
@@ -9587,6 +9596,350 @@ void GamerTagsNow(int w, int h, bool stateSaved, GLint depthFunc = 0)
 
 bool g_effectsTimerOpen = false;
 void ApplyInner();
+// ---- Panning blur (Config::panBlur) ----------------------------------------------------------------
+// A photographer's panning shot: a slow shutter, the camera turned with the rider while it's open. The rider
+// stays sharp, what stands still streaks past - as fast as they ride, whatever the game's camera does (a free
+// camera never follows a rider as steadily as a lens does: worked out from the rider's own speed instead).
+// Every rider's speed, frame to frame; the one followed; the camera's.
+struct PanRider {
+    Vec3   at, velocity, inEye;
+    int    moves = 0;      // how many steps the velocity is of
+    double lost = 0.0;     // s since last drawn (out of sight a while, then found where it was: paused, the camera flown)
+    double still = 0.0;    // s since first seen, not seen to move yet
+    bool   here = false;
+};
+struct PanState {
+    std::vector<PanRider> riders;
+    int      subject = -1;         // whose shot it is (riders), -1 nobody
+    int      other = -1;           // another nearer the middle, and for how long
+    double   otherFor = 0.0;
+    Vec3     camera, cameraVelocity;
+    int      cameraMoves = 0;      // 0: no camera yet, or it just cut
+    double   last = -1.0, waited = 0.0, lastStep = 0.0;
+    double   fade = 0.0;           // 0..1
+    Vec3     move, turn;           // the shot (world): the camera's movement, its turning (radians), a second of the shutter
+    unsigned eyeFrame = ~0u;
+};
+PanState g_pan;
+constexpr double kPanShutter = 1.0 / 15.0;  // s the shutter's open at 100% (half of it: a 1/30 s pan, the clip's)
+constexpr double kPanLost    = 0.8;         // s out of sight and a rider's no longer in the shot
+constexpr double kPanMoving  = 2.0;         // m/s: slower, it stands (a flagger: drawn as riders are, and many at some tracks)
+constexpr double kPanTau     = 0.12;        // s the speeds are smoothed over
+
+void PanFrame(const Config& cfg)
+{
+    PanState& s = g_pan;
+    if (!cfg.shaders || cfg.panBlur <= 0.0) {
+        if (s.last >= 0.0)
+            s = PanState{};
+        return;
+    }
+    const double now = Seconds(), dt = s.last >= 0.0 ? Clamp(now - s.last, 0.0, 0.25) : 0.0;
+    s.last = now;
+    static const bool pretend = GetEnvironmentVariableA("MXCAM_TEST_PAN_WATCHING", nullptr, 0) > 0;  // (tests: as if watching)
+    const bool watching = pretend || replay::Watching() || replay::PlayingDemo() || replay::Spectating() || replay::Current() != replay::Mode::Off;
+    if (!g_frame.haveView || (!watching && !cfg.panBlurRiding)) {
+        s.riders.clear();
+        s.subject = s.other = -1;
+        s.cameraMoves = 0;
+        s.fade = 0.0;
+        return;
+    }
+    const double u = g_unitsPerMetre;
+    // Paused, every rider stands as drawn before: the speeds are kept, so the streaks stay for a picture. The same
+    // between two steps of the game's (its riders move 128 times a second, or a step at a time in slow motion).
+    s.waited += dt;
+    for (PanRider& r : s.riders)
+        r.here = false;
+    const double step = s.waited < 0.3 ? s.waited : dt;
+    std::vector<int> matched(g_lastRiderHips.size(), -1);
+    bool moved = s.riders.empty();
+    for (size_t i = 0; i < g_lastRiderHips.size(); ++i) {
+        double nearest = 3.0 * u;
+        for (size_t k = 0; k < s.riders.size(); ++k) {
+            const PanRider& r = s.riders[k];
+            if (r.here)
+                continue;
+            const double d = (r.moves > 2 ? 1.0 * u : 0.0) +  // (how fast they go is known: within 2 m)
+                             std::fmin(Length(g_lastRiderHips[i] - r.at),
+                                       Length(g_lastRiderHips[i] - (r.at + r.velocity * (r.lost <= kPanLost ? step + r.lost : 0.0))));
+            if (d < (r.lost > kPanLost ? std::fmin(nearest, 1.5 * u) : nearest)) {
+                nearest = d;
+                matched[i] = static_cast<int>(k);
+            }
+        }
+        if (matched[i] >= 0) {
+            s.riders[static_cast<size_t>(matched[i])].here = true;
+            moved = moved || Length(g_lastRiderHips[i] - s.riders[static_cast<size_t>(matched[i])].at) > 1e-3 * u;
+        }
+    }
+    const Vec3 camera = CameraPosition(g_frame.rendered);
+    const auto Average = [&](Vec3& velocity, int& moves, Vec3 went) {
+        ++moves;
+        velocity = velocity + (went / step - velocity) * std::fmax(1.0 - std::exp(-step / kPanTau), 1.0 / moves);
+    };
+    if (moved && step > 1e-4) {
+        for (size_t i = 0; i < g_lastRiderHips.size(); ++i) {
+            if (matched[i] < 0)
+                continue;
+            PanRider& r = s.riders[static_cast<size_t>(matched[i])];
+            if (r.lost <= 0.0 && !(r.moves == 0 && s.waited >= 0.3))
+                Average(r.velocity, r.moves, g_lastRiderHips[i] - r.at);
+            r.at = g_lastRiderHips[i];
+        }
+        const double went = Length(camera - s.camera);
+        if (s.cameraMoves == 0 || went > 2.0 * u + 60.0 * u * step)
+            s.cameraMoves = 1, s.cameraVelocity = Vec3{};  // (a cut)
+        else if (s.waited < 0.3)  // (not flown about while paused)
+            Average(s.cameraVelocity, s.cameraMoves, camera - s.camera);
+        s.camera = camera;
+        s.waited = 0.0;
+        s.lastStep = std::fmin(dt, 0.05);
+    } else {
+        s.lastStep = 0.0;
+        if (s.waited > 0.3) {  // (paused: the camera flown about isn't filming)
+            if (Length(camera - s.camera) > 0.01 * u)
+                s.cameraVelocity = Vec3{};
+            s.cameraMoves = std::max(s.cameraMoves, 4);
+            s.camera = camera;
+        }
+    }
+    for (size_t i = 0; i < g_lastRiderHips.size(); ++i)
+        if (matched[i] < 0 && s.riders.size() < 64) {
+            PanRider r;
+            r.at = g_lastRiderHips[i];
+            r.here = true;
+            s.riders.push_back(r);
+        }
+    for (PanRider& r : s.riders) {
+        r.lost = r.here ? 0.0 : r.lost + dt;
+        // First seen with the replay paused, it hasn't been seen to move: how fast it goes there, from the recording.
+        r.still = r.here && r.moves == 0 ? r.still + dt : 0.0;
+        double vx = 0, vz = 0;
+        if (r.still > 0.15 && replayfeed::SpeedNear(r.at.x, r.at.z, u, vx, vz)) {
+            const double speed = replayui::Active() ? Clamp(replayui::Speed(), 0.1, 8.0) : 1.0;
+            r.velocity = Vec3{ vx * speed, 0.0, vz * speed };
+            r.moves = 4;
+            static int told = 0;
+            if (told < 10) {
+                ++told;
+                Log("postfx: panning blur: a rider first seen standing, paused: %.1f m/s there by the recording", Length(Vec3{ vx, 0, vz }) / u);
+            }
+        }
+    }
+    for (size_t k = s.riders.size(); k-- > 0;) {
+        if (s.riders[k].lost <= kPanLost)
+            continue;
+        if (s.riders[k].lost < 30.0 && s.riders.size() < 48) {  // (kept a while, out of the shot)
+            for (int* which : { &s.subject, &s.other })
+                if (*which == static_cast<int>(k))
+                    *which = -1;
+            continue;
+        }
+        s.riders.erase(s.riders.begin() + static_cast<long long>(k));
+        for (int* which : { &s.subject, &s.other })
+            *which = *which == static_cast<int>(k) ? -1 : *which > static_cast<int>(k) ? *which - 1 : *which;
+    }
+
+    // Whose shot it is: riding, your own; the rider a replay's own camera follows; else the one nearest the middle
+    // of the picture (a near one before a far one), kept until another's been nearer for a moment.
+    int pick = -1;
+    double point[3], closest = 1e9;
+    const auto At = [&](const double at[3]) {
+        double nearest = 2.0 * u;
+        int found = -1;
+        for (size_t k = 0; k < s.riders.size(); ++k) {
+            const double d = Length(s.riders[k].at - Vec3{ at[0], at[1], at[2] });
+            if (d < nearest && s.riders[k].lost <= kPanLost) {
+                nearest = d;
+                found = static_cast<int>(k);
+            }
+        }
+        return found;
+    };
+    bool sure = false;
+    const double rate = replayui::Active() ? Clamp(replayui::Speed(), 0.1, 8.0) : 1.0;  // (slow motion streaks as at full speed)
+    const auto Moving = [&](const PanRider& r) { return r.moves >= 3 && Length(r.velocity) > kPanMoving * u * rate; };
+    if (!watching) {
+        pick = OwnRiderWorld(point) ? At(point) : -1;
+        sure = true;
+    } else if (replay::FollowedRider(point)) {
+        pick = At(point);
+        sure = pick >= 0;
+    }
+    double best = 1e9;
+    for (size_t k = 0; k < s.riders.size(); ++k) {
+        if (s.riders[k].lost > kPanLost)
+            continue;
+        const Vec3 e = TransformPoint(g_frame.rendered, s.riders[k].at);
+        const double metres = Length(e) / u;
+        // (Only who's riding: a flagger by the track, nearer the middle than the rider, stood for the shot - nothing
+        // streaked - and one right by the camera put it off.)
+        if (!Moving(s.riders[k]))
+            continue;
+        closest = std::fmin(closest, metres);
+        if (sure || e.z > -0.5 * u)
+            continue;
+        const double off = std::atan2(std::sqrt(e.x * e.x + e.y * e.y), -e.z);
+        if (off > 0.8)
+            continue;
+        const double score = (off * (1.0 + metres / 30.0) + metres / 200.0) * (static_cast<int>(k) == s.subject ? 0.6 : 1.0);
+        if (score < best) {
+            best = score;
+            pick = static_cast<int>(k);
+        }
+    }
+    if (pick < 0 && !sure)
+        pick = s.subject;  // (out of sight, or stopped: theirs till another rides into the picture)
+    if (pick != s.subject) {
+        s.otherFor = pick == s.other ? s.otherFor + dt : 0.0;
+        s.other = pick;
+        if (s.subject < 0 || sure || s.otherFor > 0.35) {
+            s.subject = pick;
+            if (pick >= 0) {
+                static int told = 0;
+                if (told < 20) {
+                    ++told;
+                    Log("postfx: panning blur: following the rider %.1f m from the camera (%zu in sight, %s)",
+                        Length(s.riders[static_cast<size_t>(pick)].at - camera) / u, s.riders.size(),
+                        !watching ? "riding" : sure ? "the replay camera's" : "nearest the middle");
+                }
+            }
+        }
+    } else {
+        s.other = -1;
+        s.otherFor = 0.0;
+    }
+    // (A camera on a rider - first person, a GoPro - or right up against one: none.)
+    const double room = Clamp((closest - 1.2) / 1.0, 0.0, 1.0);
+    const bool ready = s.subject >= 0 && s.cameraMoves >= 4 && s.riders[static_cast<size_t>(s.subject)].moves >= 4 && room > 0.0 &&
+                       !(replayui::Active() && replayui::Seeking());
+    if (ready) {
+        // The shot: the camera turned after them. Its own movement only along with theirs, toward them or away:
+        // followed from behind, the ground streaks past toward it. Anything else it does (a free camera flown, keyframes
+        // played, going along beside them) isn't in it: it's filmed as if from where it is now, standing. With the
+        // movement as it is, the far background hardly streaked beside them, and flying past trees everything did.
+        const PanRider& rider = s.riders[static_cast<size_t>(s.subject)];
+        const Vec3 to = rider.at + rider.velocity * (s.waited < 0.3 ? std::fmin(rider.lost, kPanLost) : 0.0) - camera;
+        const double away = std::fmax(Length(to), u);
+        const Vec3 toward = to / away, past = rider.velocity / rate;
+        const double theirs = Dot(past, toward), its = Dot(s.cameraVelocity, toward) / rate;
+        const double along = theirs > 0.0 ? Clamp(its, 0.0, theirs) : Clamp(its, theirs, 0.0);
+        Vec3 turn = Cross(toward, past) / away;  // radians a second
+        const double fast = Length(turn);
+        if (fast > 6.0)
+            turn = turn * (6.0 / fast);
+        // (From further off the shutter's open longer, as with a long lens: the same streaks in the picture from a free
+        // camera by the track as from close by - they all but went, 20 m away.)
+        const double longer = Clamp(away / (7.0 * u), 0.7, 4.0);
+        const double ease = s.fade > 0.0 ? 1.0 - std::exp(-dt / 0.12) : 1.0;  // (another rider: over to theirs, no jump)
+        s.move = s.move + (toward * (along * longer) - s.move) * ease;
+        s.turn = s.turn + (turn * longer - s.turn) * ease;
+    }
+    s.fade = ready ? std::fmin(s.fade + dt / 0.3, room) : std::fmax(s.fade - dt / 0.4, 0.0);
+}
+
+// The pass: the scene streaked, the rider kept. False: nothing to do (and nothing done).
+// The frame's mask cleared (the texture made, once), and drawn into from then on.
+bool ClearPanMask(int w, int h)
+{
+    g_frame.panMask = 0;
+    if (!g_res.panFbo || g_res.panWidth != w || g_res.panHeight != h) {
+        GLint active = 0, bound = 0, unpack = 0;
+        g_gl.GetIntegerv(kActiveTexture, &active);
+        g_gl.GetIntegerv(GL_TEXTURE_BINDING_2D, &bound);
+        g_gl.GetIntegerv(kPixelUnpackBufferBinding, &unpack);
+        g_gl.BindBuffer(kPixelUnpackBuffer, 0);
+        if (g_res.panDepth)
+            g_gl.DeleteTextures(1, &g_res.panDepth);
+        g_res.panDepth = NewTexture(kDepthComponent24, w, h, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, GL_NEAREST);
+        g_gl.TexParameteri(GL_TEXTURE_2D, kTextureCompareMode, GL_NONE);
+        g_gl.BindTexture(GL_TEXTURE_2D, bound);
+        g_gl.ActiveTexture(active);
+        g_gl.BindBuffer(kPixelUnpackBuffer, unpack);
+        if (!g_res.panFbo)
+            g_gl.GenFramebuffers(1, &g_res.panFbo);
+        g_gl.BindFramebuffer(kDrawFramebuffer, g_res.panFbo);
+        g_gl.FramebufferTexture2D(kDrawFramebuffer, kDepthAttachment, GL_TEXTURE_2D, g_res.panDepth, 0);
+        g_gl.DrawBuffer(GL_NONE);
+        g_res.panWidth = w;
+        g_res.panHeight = h;
+        if (g_gl.CheckFramebufferStatus(kDrawFramebuffer) != kFramebufferComplete) {
+            Log("postfx: panning blur: the rider's mask could not be made; it stays off");
+            g_gl.BindFramebuffer(kDrawFramebuffer, 0);
+            g_gl.DeleteTextures(1, &g_res.panDepth);
+            g_res.panDepth = 0;
+        } else {
+            Log("postfx: panning blur: the rider it follows has a mask of their own (%d x %d)", w, h);
+        }
+    }
+    if (!g_res.panDepth)
+        return false;
+    g_gl.BindFramebuffer(kDrawFramebuffer, g_res.panFbo);
+    GLfloat clearDepth = 1.0f;
+    g_gl.GetFloatv(GL_DEPTH_CLEAR_VALUE, &clearDepth);
+    const bool scissor = g_gl.IsEnabled(GL_SCISSOR_TEST) != GL_FALSE;
+    if (scissor)
+        g_gl.Disable(GL_SCISSOR_TEST);
+    g_gl.ClearDepth(1.0);
+    g_gl.Clear(GL_DEPTH_BUFFER_BIT);  // (depth writes are on: the draw about to be repeated has them, the passes too)
+    g_gl.ClearDepth(clearDepth);
+    if (scissor)
+        g_gl.Enable(GL_SCISSOR_TEST);
+    g_frame.panMask = 1;
+    return true;
+}
+
+bool PanBlur(const Config& cfg, const double V[16], const Target*& current, int w, int h)
+{
+    if (cfg.panBlur <= 0.0 || g_pan.fade <= 0.0)
+        return false;
+    if (g_frame.panMask != 1)
+        ClearPanMask(w, h);  // (nothing of them drawn this frame: the streaks go on without them, fading)
+    if (g_frame.panMask != 1 || !g_res.panDepth || g_res.panWidth != w || g_res.panHeight != h)
+        return false;
+    const auto Turned = [&](Vec3 v) {
+        return Vec3{ V[0] * v.x + V[4] * v.y + V[8] * v.z, V[1] * v.x + V[5] * v.y + V[9] * v.z, V[2] * v.x + V[6] * v.y + V[10] * v.z };
+    };
+    const Vec3 move = Turned(g_pan.move), turn = Turned(g_pan.turn);
+    const double open = kPanShutter * cfg.panBlur * g_pan.fade;
+    if ((Length(turn) + Length(move) / (30.0 * g_unitsPerMetre)) * open < 0.0005)
+        return true;  // (standing still: nothing streaks)
+    const float own = g_frame.seeShot && g_frame.ownDepth ? 1.0f : 0.0f;
+    const auto Spare = [&current]() -> Target& { return current == &g_res.a ? g_res.b : g_res.a; };
+    {
+        Target& out = Spare();
+        Program& p = Use(kPanPrepare);
+        Bind(p, "u_src", 0, current->tex);
+        Bind(p, "u_depth", 1, g_res.depth);
+        Bind(p, "u_mask", 2, g_res.panDepth);
+        Bind(p, "u_ownDepth", 3, g_res.ownDepth);
+        g_gl.Uniform1f(p["u_ownDepthOn"], own);
+        g_gl.Uniform1f(p["u_metre"], static_cast<float>(g_unitsPerMetre));
+        Draw(out);
+        current = &out;
+    }
+    constexpr int kAlong = 16, kAcross = 8;
+    for (int pass = 0; pass < 2; ++pass) {
+        Target& out = Spare();
+        Program& p = Use(kPan);
+        Bind(p, "u_src", 0, current->tex);
+        Bind(p, "u_depth", 1, g_res.depth);
+        Bind(p, "u_ownDepth", 2, g_res.ownDepth);
+        g_gl.Uniform1f(p["u_ownDepthOn"], own);
+        Vec(p, "u_move", move * open);
+        Vec(p, "u_turn", turn * open);
+        g_gl.Uniform1f(p["u_longest"], static_cast<float>(0.03 + 0.12 * cfg.panBlur));
+        g_gl.Uniform1f(p["u_aspect"], static_cast<float>(w) / h);
+        g_gl.Uniform1f(p["u_span"], pass == 0 ? 1.0f : 1.0f / kAlong);
+        g_gl.Uniform1i(p["u_samples"], pass == 0 ? kAlong : kAcross);
+        g_gl.Uniform1f(p["u_last"], pass == 0 ? 0.0f : 1.0f);
+        Draw(out);
+        current = &out;
+    }
+    return true;
+}
+
 void Apply()
 {
     ApplyInner();
@@ -9915,6 +10268,51 @@ bool FrameRawView(double raw[16])
     std::copy(g_frame.raw, g_frame.raw + 16, raw);
     return true;
 }
+
+bool WantsPanMask()
+{
+    return g_pan.subject >= 0 && g_pan.fade > 0.0 && g_frame.panMask != 0 && g_frame.haveView && !g_frame.applied && !g_res.failed;
+}
+
+bool PanSubjectNear(const float eye[3])
+{
+    const auto Moving = [](const PanRider& r) { return Length(r.velocity) > kPanMoving * g_unitsPerMetre * 0.1; };
+    const double reach = 2.4 * g_unitsPerMetre;
+    const Vec3 at{ eye[0], eye[1], eye[2] };
+    // (Every rider where they'd be this frame - they were placed in the last - and the nearest of them.)
+    if (g_pan.eyeFrame != g_timerFrame) {
+        g_pan.eyeFrame = g_timerFrame;
+        for (PanRider& r : g_pan.riders)
+            r.inEye = TransformPoint(g_frame.rendered, r.at + r.velocity * g_pan.lastStep);
+    }
+    const double own = Length(at - g_pan.riders[static_cast<size_t>(g_pan.subject)].inEye);
+    if (own > reach)
+        return false;
+    for (const PanRider& r : g_pan.riders)
+        if (r.lost <= kPanLost && Moving(r) && Length(at - r.inEye) < own)  // (not a flagger they ride past)
+            return false;
+    return true;
+}
+
+bool BeginPanMask()
+{
+    if (g_frame.panMask == 0 || !LoadGL())
+        return false;
+    if (g_frame.panMask > 0) {
+        g_gl.BindFramebuffer(kDrawFramebuffer, g_res.panFbo);
+        return true;
+    }
+    GLint drawFb = 0;
+    g_gl.GetIntegerv(kDrawFramebufferBinding, &drawFb);
+    int w = 0, h = 0;
+    if (drawFb != 0 || !WindowSize(w, h) || w <= 0 || h <= 0) {
+        g_frame.panMask = 0;
+        return false;
+    }
+    return ClearPanMask(w, h);
+}
+
+void EndPanMask() { g_gl.BindFramebuffer(kDrawFramebuffer, 0); }
 
 bool WantsWheelMask()
 {
@@ -11112,6 +11510,22 @@ bool OwnRiderEye(float out[3])
     return true;
 }
 
+int LastRiderHipsWorld(float (*out)[3], int most)
+{
+    if (!g_frame.haveView)
+        return 0;
+    int n = 0;
+    for (const Vec3& h : g_lastRiderHips) {
+        if (n >= most)
+            break;
+        out[n][0] = static_cast<float>(h.x);
+        out[n][1] = static_cast<float>(h.y);
+        out[n][2] = static_cast<float>(h.z);
+        ++n;
+    }
+    return n;
+}
+
 int LastRiderHipsEye(float (*out)[3], int most)
 {
     if (!g_frame.haveView)
@@ -11299,6 +11713,7 @@ void FrameEnd(bool apply)
             g_lastRiderHips.push_back(TransformPoint(world, Vec3{ r.hips[0], r.hips[1], r.hips[2] }));
         }
     }
+    PanFrame(cfg);
     g_frame = Frame{};
     g_badBones = false;
     g_skeletons.clear();

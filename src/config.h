@@ -284,6 +284,9 @@ struct Config {
     bool   roostEveryBike   = true;       // roost from every bike around you too (found by their wheels:
                                           // lobby_wheels.h), not just yours
     double motionBlur       = 0.0;        // 0..1 camera motion blur
+    double panBlur          = 0.0;        // 0..1 a slow shutter following the rider: they stay sharp, everything behind them
+                                          // streaks past (postfx's PanFrame); watching a replay or a race, not in first person
+    bool   panBlurRiding    = false;      // and on your own rider in third person, riding
     double depthOfField     = 0.0;        // 0..1
     double dofFocus         = 0.0;        // m; 0 = auto-focus on the middle of the screen
     bool   dumpShaders      = false;      // writes the game's shader sources to MXS_REMASTERED_shaders\ (diagnostics)

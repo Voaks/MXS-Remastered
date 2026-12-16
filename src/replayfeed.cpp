@@ -330,16 +330,52 @@ struct Published {
     double      anchorTick = 0, anchorAt = 0, rate = 1.0, last = 0;
     int         fixes = 0;
     std::string name;
+    struct Going { double x, z, vx, vz; };
+    std::vector<Going> going;       // each rider at the last fix, and how fast (SpeedNear)
+    double      goingAt = -1e9;
 };
 Published& ThePublished()
 {
     static Published* p = new Published;  // (never freed: as the inbox)
     return *p;
 }
-void Publish(const Playing& p)
+// A rider's place (shares of the track) at tick. False: not riding then.
+bool PlaceAt(const std::vector<Where>& path, double tick, double& x, double& z)
+{
+    const auto after = std::lower_bound(path.begin(), path.end(), tick, [](const Where& w, double t) { return w.tick < t; });
+    if (after == path.end() || after == path.begin())
+        return false;
+    const Where &b = *after, &a = *(after - 1);
+    const double span = double(b.tick) - a.tick;
+    if (span <= 0 || span > kTicks)
+        return false;  // (not riding between them)
+    const double f = (tick - a.tick) / span;
+    x = a.x + (b.x - a.x) * f;
+    z = a.z + (b.z - a.z) * f;
+    return true;
+}
+
+void Publish(const Playing& p, double world)
 {
     Published& out = ThePublished();
+    static int told = -1;        // (the reader's thread's)
+    static std::vector<Published::Going> going;
+    const bool fresh = p.on && p.fixes > 0 && p.fixes != told && world > 0;
+    if (fresh) {
+        told = p.fixes;
+        going.clear();
+        const double each = 0.08 * kTicks;  // (over 0.16 s of it)
+        for (const std::vector<Where>& path : p.riders) {
+            double x, z, x0, z0, x1, z1;
+            if (PlaceAt(path, p.fixTick, x, z) && PlaceAt(path, p.fixTick - each, x0, z0) && PlaceAt(path, p.fixTick + each, x1, z1))
+                going.push_back({ x * world, z * world, (x1 - x0) * world / 0.16, (z1 - z0) * world / 0.16 });
+        }
+    }
     const std::lock_guard<std::mutex> hold(out.lock);
+    if (fresh) {
+        out.going = going;
+        out.goingAt = p.fixAt;
+    }
     out.on = p.on;
     out.anchorTick = p.anchorTick;
     out.anchorAt = p.anchorAt;
@@ -485,7 +521,7 @@ Source StepInner(double now, double world);
 Source Step(double now, double world)
 {
     const Source out = StepInner(now, world);
-    Publish(g_play);
+    Publish(g_play, world);
     return out;
 }
 
@@ -641,18 +677,31 @@ bool PositionAt(int slot, double steady, double world, double& x, double& z)
     if (!p.on || slot < 0 || static_cast<size_t>(slot) >= p.riders.size() || world <= 0)
         return false;
     const std::vector<Where>& path = p.riders[static_cast<size_t>(slot)];
-    const double tick = Predicted(p, steady);
-    const auto after = std::lower_bound(path.begin(), path.end(), tick, [](const Where& w, double t) { return w.tick < t; });
-    if (after == path.end() || after == path.begin())
+    if (!PlaceAt(path, Predicted(p, steady), x, z))
         return false;
-    const Where &b = *after, &a = *(after - 1);
-    const double span = double(b.tick) - a.tick;
-    if (span <= 0 || span > kTicks)
-        return false;  // (not riding between them)
-    const double f = (tick - a.tick) / span;
-    x = (a.x + (b.x - a.x) * f) * world;
-    z = (a.z + (b.z - a.z) * f) * world;
+    x *= world;
+    z *= world;
     return true;
+}
+
+bool SpeedNear(double x, double z, double unitsPerMetre, double& vx, double& vz)
+{
+    Published& p = ThePublished();
+    const std::lock_guard<std::mutex> hold(p.lock);
+    if (!p.on || Steady() - p.goingAt > 2.5)
+        return false;
+    double nearest = 1.5 * unitsPerMetre;
+    bool found = false;
+    for (const Published::Going& g : p.going) {
+        const double d = std::sqrt((g.x - x) * (g.x - x) + (g.z - z) * (g.z - z));
+        if (d < nearest) {
+            nearest = d;
+            vx = g.vx;
+            vz = g.vz;
+            found = true;
+        }
+    }
+    return found;
 }
 
 void Report(FILE* out)

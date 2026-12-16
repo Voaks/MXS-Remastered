@@ -228,6 +228,13 @@ const char* WheelTraceText();
 // Cheap: whether the draws near the camera should be collected for it (they find your wheels'
 // draw calls for the tire dirt, drawn by the bike shader itself: proc_hooks PaintTireDirt).
 bool WantsWheelMask();
+// Panning blur (Config::panBlur): the rider it follows is kept sharp by a depth mask of their own - each of their
+// draws (PanSubjectNear: one whose origin, eye space, is at them and nobody else) drawn again into it right after
+// the game's, between Begin and End. WantsPanMask: false with the setting off, or nobody followed.
+bool WantsPanMask();
+bool PanSubjectNear(const float eye[3]);
+bool BeginPanMask();
+void EndPanMask();
 // WEATHER: the wet shine the bike shader gives everything it draws in the rain (proc_hooks
 // PaintWet), as last worked out (the frame before). false: dry (no rain, or no shaders).
 struct WetLook {
@@ -306,6 +313,7 @@ void NoteCastDistance(double metres);
 bool NearAnyRiderEye(const float eye[3], double metres);
 // Last frame's riders' hips in this frame's eye space (up to most); how many.
 int LastRiderHipsEye(float (*out)[3], int most);
+int LastRiderHipsWorld(float (*out)[3], int most);  // the same riders, in the same order, in the world
 
 // For the trace: a held-back or kept draw repeated into the shadow map (skinned: with bones, a rider's
 // piece; else rigid): 0 drawn as it was kept, 1 skipped (its vertex array was given other indices

@@ -41,6 +41,11 @@ Source Step(double now, double worldSize);
 // (it plays the file: no network's delay to guess). False: not there then (not riding, gone) or no replay.
 bool PositionAt(int slot, double steady, double world, double& x, double& z);
 
+// How fast a rider of the replay watched goes where it stands now, by its recording: the one within 1.5 m of
+// x, z (game units a second, across the ground, as recorded: not slowed or paused). Any thread. For one first seen
+// with the replay paused, who hasn't been seen to move (panning blur). False: none there, or not placed lately.
+bool SpeedNear(double x, double z, double unitsPerMetre, double& vx, double& vz);
+
 // F11 (the gamer tags' report): which replay, where in it, how surely.
 void Report(FILE* out);
 
