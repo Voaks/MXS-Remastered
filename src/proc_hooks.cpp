@@ -8100,6 +8100,11 @@ struct TrickState {
     tricks::Flight flight;             // whether they are
     double         lastAt = -1;
     tricks::Timing timing;
+    // A replay: the rider it's filming does them, the free camera or its keyframes as well (postfx's WatchedRider) - by a clock
+    // of its own, the replay's: slow in slow motion, standing while it's paused.
+    bool     replay = false;
+    double   clock = 0;                // (TrickNow)
+    double   wall = 0, seenWall = 0;   // camera::ContentTime, last frame's and as the rider was last drawn
     // Your rider, followed while a trick's on or wanted (its torso bone in the world).
     bool     have = false;
     unsigned frame = 0;                // the frame it was last drawn in
@@ -8193,6 +8198,14 @@ double TrickAmount() { return g_trick.timing.amount; }
 double TrickAirLeft() { return g_trick.airLeft; }
 double TrickHeight() { return g_trick.height; }
 
+double TrickNow() { return g_trick.replay ? g_trick.clock : camera::ContentTime(); }
+
+// Your rider's velocity - in a replay, that of the one it's filming.
+bool TrickVelocity(double world[3])
+{
+    return g_trick.replay ? postfx::WatchedRiderVelocity(world) : postfx::OwnRiderVelocity(world);
+}
+
 double TrickUnits() { return postfx::GameUnitsPerMetre() > 0 ? postfx::GameUnitsPerMetre() : 3.2808; }
 
 // The lower of your bike's tires over the ground as it'd be in t seconds, falling freely as it is now (game
@@ -8223,13 +8236,21 @@ void TrickSpeed()
 {
     TrickState& k = g_trick;
     const auto Past = [&](int back) -> const double* { return k.past[(k.pasts - 1 - back) % TrickState::kPast]; };
-    if (k.pasts > 0 && k.seenAt <= Past(0)[0])
-        return;  // (the same moment again: the game paused)
-    double* p = k.past[k.pasts % TrickState::kPast];
-    p[0] = k.seenAt;
-    std::copy(k.seat.pegs, k.seat.pegs + 3, p + 1);
-    if (++k.pasts >= 2 * TrickState::kPast)
-        k.pasts -= TrickState::kPast;  // (the same places in the ring)
+    // (A replay's: one for every step of the game's, 128 a second - the rider stands between two, in slow motion.)
+    const bool same = k.replay && k.pasts > 0 && k.seenAt >= Past(0)[0] &&
+                      (k.seenAt - Past(0)[0] < 0.007 ||
+                       (k.seenAt - Past(0)[0] < 0.1 && std::fabs(k.seat.pegs[0] - Past(0)[1]) + std::fabs(k.seat.pegs[1] - Past(0)[2]) +
+                                                               std::fabs(k.seat.pegs[2] - Past(0)[3]) < 1e-3 * TrickUnits()));
+    if (!same) {
+        if (k.pasts > 0 && k.seenAt <= Past(0)[0])
+            return;  // (the same moment again: the game paused)
+        double* next = k.past[k.pasts % TrickState::kPast];
+        next[0] = k.seenAt;
+        std::copy(k.seat.pegs, k.seat.pegs + 3, next + 1);
+        if (++k.pasts >= 2 * TrickState::kPast)
+            k.pasts -= TrickState::kPast;  // (the same places in the ring)
+    }
+    const double* p = Past(0);
     const int known = std::min(k.pasts, TrickState::kPast);
     for (int back = 1; back < known; ++back) {
         const double* then = Past(back);
@@ -8245,11 +8266,50 @@ void TrickSpeed()
     }
 }
 
+// In a replay: whether the bike filmed is on the ground - no free fall in how its pegs have moved the last quarter of a
+// second (a parabola laid through their heights). postfx's TiresRolling goes by your own rider.
+bool TrickRolling(double& speed)
+{
+    const TrickState& k = g_trick;
+    const double u = TrickUnits();
+    speed = std::sqrt(k.velocity[0] * k.velocity[0] + k.velocity[1] * k.velocity[1] + k.velocity[2] * k.velocity[2]) / u;
+    const int known = std::min(k.pasts, TrickState::kPast);
+    const auto Past = [&](int back) -> const double* { return k.past[(k.pasts - 1 - back) % TrickState::kPast]; };
+    double m[3][4] = {};
+    int n = 0;
+    for (int back = 0; back < known; ++back) {
+        const double* p = Past(back);
+        const double t = p[0] - Past(0)[0];
+        if (t < -0.25 || (back > 0 && Past(back - 1)[0] - p[0] > 0.1))
+            break;
+        const double row[3] = { 1.0, t * 10.0, t * t * 100.0 }, y = (p[2] - Past(0)[2]) / u;
+        for (int i = 0; i < 3; ++i) {
+            for (int j = 0; j < 3; ++j)
+                m[i][j] += row[i] * row[j];
+            m[i][3] += row[i] * y;
+        }
+        ++n;
+    }
+    if (n < 5 || Past(0)[0] - Past(n - 1)[0] < 0.12)
+        return true;
+    for (int c = 0; c < 3; ++c) {  // (positive definite: no pivots needed)
+        if (std::fabs(m[c][c]) < 1e-12)
+            return true;
+        for (int r = c + 1; r < 3; ++r) {
+            const double f = m[r][c] / m[c][c];
+            for (int i = c; i < 4; ++i)
+                m[r][i] -= f * m[c][i];
+        }
+    }
+    const double up = 2.0 * 100.0 * m[2][3] / m[2][2];  // m/s2
+    return !(up < -0.6 * 9.81);
+}
+
 // Your bike found this frame: its speed and the way it's whipped. False: the speed not known.
 bool TrickMotion()
 {
     TrickState& k = g_trick;
-    if (!k.haveSeat || !postfx::OwnRiderVelocity(k.velocity))
+    if (!k.haveSeat || !TrickVelocity(k.velocity))
         return false;
     TrickSpeed();
     if (!std::isfinite(k.velocity[0] + k.velocity[1] + k.velocity[2]))
@@ -8272,13 +8332,14 @@ void TearFrame(const Config& cfg, double now, double dt)
     };
     static const double testAt = Number("MXCAM_TEST_TEAR_AT"), testDirt = Number("MXCAM_TEST_GOGGLES");
     static const double began = now;
-    const bool third = postfx::ThirdPersonCamera();
-    const bool key = cfg.tearOffKey > 0 && cfg.tearOffKey < 256 && GameHasFocus() && (GetAsyncKeyState(cfg.tearOffKey) & 0x8000) != 0;
+    const bool third = k.replay || postfx::ThirdPersonCamera();
+    const bool typing = k.replay && replayui::TypingInConsole();
+    const bool key = !typing && cfg.tearOffKey > 0 && cfg.tearOffKey < 256 && GameHasFocus() && (GetAsyncKeyState(cfg.tearOffKey) & 0x8000) != 0;
     const bool pad = cfg.tearOffControl != gamepad::kNone && gamepad::IsDown(cfg.tearOffControl);
     const bool pressed = ((key || pad) && !OverlayPanelOpen()) || (testAt >= 0 && now - began >= testAt && now - began < testAt + 0.2);
     const bool press = pressed && !t.pressed;
     t.pressed = pressed;
-    t.ready = cfg.tearOff && replay::Current() == replay::Mode::Off && !replay::Watching() && !gamertags::Watching();
+    t.ready = cfg.tearOff && (k.replay || (replay::Current() == replay::Mode::Off && !replay::Watching() && !gamertags::Watching()));
     if (!t.ready || third != t.third) {  // (another camera: your rider's found another way)
         if (TearWanted() || t.tear.time >= 0)
             TrickForget();
@@ -8300,7 +8361,7 @@ void TearFrame(const Config& cfg, double now, double dt)
         t.came = false;
         if (told < 100) {
             ++told;
-            Log("tear-off: pulled (%s; the goggles %.0f%% dirty)", third ? "3rd person" : "1st person", t.dirt * 100.0);
+            Log("tear-off: pulled (%s; the goggles %.0f%% dirty)", k.replay ? "a replay" : third ? "3rd person" : "1st person", t.dirt * 100.0);
         }
     } else if (t.wanted > 0 && (t.wanted -= dt) <= 0 && told < 100) {
         ++told;
@@ -8308,7 +8369,7 @@ void TearFrame(const Config& cfg, double now, double dt)
     }
     if (third && TearWanted()) {
         double v[3];
-        if (postfx::OwnRiderVelocity(v) && std::isfinite(v[0] + v[1] + v[2]))
+        if (TrickVelocity(v) && std::isfinite(v[0] + v[1] + v[2]))
             std::copy(v, v + 3, k.velocity);
     }
     // The films flying. (The one in the hand goes with it: TrickRider.)
@@ -8338,7 +8399,7 @@ void TearFrame(const Config& cfg, double now, double dt)
     if (!cfg.tearOff || cfg.goggleDirt <= 0.0) {
         t.dirt = testDirt > 0 ? testDirt : 0.0;
         t.slide = -1;
-    } else {
+    } else if (!k.replay) {  // (a replay's rider wears goggles of their own: yours stay as you left them)
         double speed = 0;
         if (t.ready && t.slide < 0 && postfx::RiderSpeed(speed) && speed > 2.5) {
             const double weather = cfg.weather == kWeatherRain ? 1.6 : 1.0;
@@ -8356,22 +8417,90 @@ void TearFrame(const Config& cfg, double now, double dt)
         }
     }
     const double off = std::max(0.0, t.slide);
-    postfx::SetGoggleDirt(t.ready ? t.dirt : 0.0, 1 + t.pulled % 40, off * off * (3.0 - 2.0 * off));
+    postfx::SetGoggleDirt(t.ready && !k.replay ? t.dirt : 0.0, 1 + t.pulled % 40, off * off * (3.0 - 2.0 * off));
 }
 
 // A tear-off on in third person: your speed kept up to date. (It stood at what it was as the button was pressed, and turning
 // or braking the helmet, and the hand going to it, were looked for where you'd have been.)
 void TearMotion()
 {
-    if (TearWanted() && g_tear.third && g_trick.have && camera::ContentTime() - g_trick.seenAt < 0.3)
+    if (TearWanted() && g_tear.third && g_trick.have && TrickNow() - g_trick.seenAt < 0.3)
         TrickMotion();
+}
+
+// Whether the game plays a replay whose riders can do tricks: any camera but one on them (a GoPro). Never a race, ridden
+// or watched live: those go on recording.
+bool TrickReplay(const Config& cfg)
+{
+    if ((!cfg.AirTricks() && !cfg.tearOff) || replay::Current() == replay::Mode::Helmet)
+        return false;
+    static const bool pretend = GetEnvironmentVariableA("MXCAM_TEST_PAN_WATCHING", nullptr, 0) > 0;  // (tests: as if watching)
+    return pretend || replayui::Active() ||
+           ((replay::PlayingDemo() || gamertags::WatchingSavedReplay() || replay::Current() != replay::Mode::Off) && !gamelog::RecordingGrows());
+}
+
+// No trick, no tear-off, nobody followed: another rider's, another time, from here on.
+void TrickStop()
+{
+    TrickState& k = g_trick;
+    k.timing = tricks::Timing{};
+    k.flight = tricks::Flight{};
+    k.airFor = 0;
+    k.airLeft = -1;
+    TrickForget();
+    g_tear.tear = tricks::Tear{};
+    g_tear.wanted = 0;
+    g_tear.haveHelmet = false;
+    g_tear.torsoAt = -1;
+    g_tear.inHand = -1;
+    bool flying = false;
+    for (tricks::Film& f : g_tear.films) {
+        flying = flying || f.live;
+        f.live = false;
+    }
+    if (flying)
+        ShowFilms();
+}
+
+// The replay's clock (TrickState::clock), and what ends a trick there.
+void TrickReplayFrame(const Config& cfg)
+{
+    TrickState& k = g_trick;
+    const double wall = camera::ContentTime();
+    const bool playing = TrickReplay(cfg);
+    if (playing != k.replay) {
+        TrickStop();
+        k.replay = playing;
+        k.clock = k.wall = k.seenWall = wall;
+        k.lastAt = -1;
+        static int told = 0;
+        if (told < 20) {
+            ++told;
+            Log("trick: %s", playing ? "a replay: the rider it's filming does the tricks" : "the replay's over: your own rider again");
+        }
+    }
+    if (playing) {
+        const bool bar = replayui::Active();
+        // (Paused: nobody drawn has moved for longer than the game's steps are apart, 128 a second as recorded.)
+        const double speed = bar ? std::min(8.0, std::max(0.1, replayui::Speed())) : 1.0;
+        const bool stands = postfx::RidersStoodStill() > std::max(0.04, 0.025 / speed);
+        k.clock += stands ? 0.0 : std::min(0.1, std::max(0.0, wall - k.wall)) * speed;
+        // (Wound on or back, or out of the picture a while: somewhere else by now.)
+        if (bar && (replayui::Seeking() || replayui::Holding() != 0))
+            TrickStop();
+        else if ((k.timing.amount > 0.0 || g_tear.tear.time >= 0) && wall - k.seenWall > 0.6 && !(bar && replayui::Paused()))
+            TrickStop();
+    }
+    k.wall = wall;
+    postfx::FollowWatchedRider(playing, playing && (k.timing.amount > 0.0 || k.timing.going || TearWanted()));
 }
 
 // Once a frame, at its end: the button, and whether you're in the air.
 void TrickFrame(const Config& cfg)
 {
     TrickState& k = g_trick;
-    const double now = camera::ContentTime();
+    TrickReplayFrame(cfg);
+    const double now = TrickNow();
     const double dt = k.lastAt >= 0 ? std::min(0.1, std::max(0.0, now - k.lastAt)) : 0.0;
     k.lastAt = now;
     // (Tests: MXCAM_TEST_TRICK_HELD - the button held from that many seconds in; never a key sent anywhere.)
@@ -8385,7 +8514,7 @@ void TrickFrame(const Config& cfg)
     }();
     static const double began = now;
     const auto Held = [&](bool on, int keyCode, int control) {
-        const bool key = keyCode > 0 && keyCode < 256 && GameHasFocus() && (GetAsyncKeyState(keyCode) & 0x8000) != 0;
+        const bool key = keyCode > 0 && keyCode < 256 && !(k.replay && replayui::TypingInConsole()) && GameHasFocus() && (GetAsyncKeyState(keyCode) & 0x8000) != 0;
         const bool pad = control != gamepad::kNone && gamepad::IsDown(control);
         return on && !TearWanted() && (((key || pad) && !OverlayPanelOpen()) || (testHeld >= 0 && now - began >= testHeld && !(now - began >= testLetGo && now - began < testLetGo + 0.2)));
     };
@@ -8397,9 +8526,10 @@ void TrickFrame(const Config& cfg)
     }
     k.held = k.nac ? nac : superman;
     const bool before = k.ready;
-    k.ready = cfg.AirTricks() && !(cfg.enabled && !StandsDown(cfg)) && postfx::ThirdPersonCamera() && replay::Current() == replay::Mode::Off &&
-              !replay::Watching() && !gamertags::Watching();
-    k.watch = k.ready && cfg.nacTrick;
+    k.ready = cfg.AirTricks() &&
+              (k.replay || (!(cfg.enabled && !StandsDown(cfg)) && postfx::ThirdPersonCamera() && replay::Current() == replay::Mode::Off &&
+                            !replay::Watching() && !gamertags::Watching()));
+    k.watch = k.ready && (cfg.nacTrick || k.replay);  // (a replay's: for how it has moved as well, TrickRolling)
     if (!k.ready) {
         if (before) {
             k.timing = tricks::Timing{};
@@ -8412,7 +8542,7 @@ void TrickFrame(const Config& cfg)
     }
     // In the air: falling freely (postfx reads it off how your rider moves, as the roost and the tire sounds).
     double speed = 0;
-    const bool rolling = postfx::TiresRolling(speed);
+    const bool rolling = k.replay ? TrickRolling(speed) : postfx::TiresRolling(speed);
     if (!(k.held || k.timing.amount > 0.0)) {
         if (!TearWanted()) {
             if (k.watch && k.have && now - k.seenAt < 0.3) {
@@ -8506,7 +8636,7 @@ bool TrickRider(SkinnedProgram& skin)
         return false;
     const bool third = k.ready || tear.third;
     const int n = skin.bones;
-    const double u = TrickUnits(), now = camera::ContentTime();
+    const double u = TrickUnits(), now = TrickNow();
     // This frame's pose, by its bones: each of this piece's in the same place in yours.
     const auto Swap = [&] {
         if (!k.posed || k.posedFrame != g_frameNumber)
@@ -8594,6 +8724,8 @@ bool TrickRider(SkinnedProgram& skin)
         bool hidden[kMaxBones] = {};
         double rest[3] = {}, size = 0;
         mine = OwnTorso(skin, n, hidden, rest, &size);
+    } else if (k.replay) {
+        mine = postfx::IsWatchedRider(skin.centre, skin.position, n);
     } else if (k.have) {
         const double since = std::min(0.3, std::max(0.0, now - k.seenAt));
         double off2 = 0;
@@ -8624,6 +8756,7 @@ bool TrickRider(SkinnedProgram& skin)
     k.have = k.haveSeat = true;
     k.frame = g_frameNumber;
     k.seenAt = now;
+    k.seenWall = camera::ContentTime();
     for (int i = 0; i < 3; ++i)
         k.torso[i] = tp[i];
     if (tear.torsoAt >= 0 && now - tear.torsoAt > 1e-4) {  // (its speed, for the film)
@@ -8727,7 +8860,7 @@ void TrickHelmet(const SkinnedProgram& skin, const DrawCall& draw)
     if (!WatchInverse(rawD, rawInverse))
         return;
     WatchMul(inverse, rawD, model);  // (the part -> the world)
-    const double since = k.posedFrame == g_frameNumber ? 0.0 : std::min(0.1, std::max(0.0, camera::ContentTime() - k.posedAt));
+    const double since = k.posedFrame == g_frameNumber ? 0.0 : std::min(0.1, std::max(0.0, TrickNow() - k.posedAt));
     const double u = TrickUnits();
     // (Nowhere near your head: most draws, told by where they're placed alone.)
     double head[3], rough = 0;

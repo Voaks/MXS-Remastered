@@ -232,6 +232,15 @@ bool WantsWheelMask();
 // draws (PanSubjectNear: one whose origin, eye space, is at them and nobody else) drawn again into it right after
 // the game's, between Begin and End. WantsPanMask: false with the setting off, or nobody followed.
 bool WantsPanMask();
+// The tricks in a replay (proc_hooks' TrickFrame): the rider the picture's of, followed whether the panning blur's on or
+// not (wanted; as it picks them: PanFrame). hold: they're in the middle of a trick - nobody else is followed till it's over.
+void FollowWatchedRider(bool wanted, bool hold);
+// ... their velocity (world, game units a second of the replay's own time). False: nobody, or the camera's on them.
+bool WatchedRiderVelocity(double world[3]);
+// ... and whether this skeleton, as drawn now, is theirs.
+bool IsWatchedRider(const float* centres, const float* positions, int bones);
+// How long (s) no rider drawn has moved: the replay's paused (0: they move, or there are none).
+double RidersStoodStill();
 bool PanSubjectNear(const float eye[3]);
 bool BeginPanMask();
 void EndPanMask();

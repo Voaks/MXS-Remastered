@@ -475,7 +475,7 @@ struct Program {
 };
 
 enum ProgramId { kLighting, kComposite, kBloomDown, kBloomUp, kRays, kFocus, kDof, kDofMerge, kMotion, kGrade,
-                 kFinal, kStamp, kDofDown, kDofPost, kPanPrepare, kPan, kProgramCount };
+                 kFinal, kStamp, kDofDown, kDofPost, kPanPrepare, kPan, kGroundRead, kProgramCount };
 
 struct ProgramSource {
     const char* name;
@@ -488,6 +488,7 @@ const ProgramSource kSources[kProgramCount] = {
     { "grade", shaders::kGrade },         { "final", shaders::kFinal },          { "tire marks", shaders::kStamp },
     { "dof down", shaders::kDofDown },    { "dof smooth", shaders::kDofPost },
     { "panning blur", shaders::kPanPrepare }, { "panning streaks", shaders::kPan },
+    { "ground read", shaders::kGroundRead },
 };
 
 struct Target {
@@ -514,8 +515,7 @@ struct Resources {
     int     panWidth = 0, panHeight = 0;
     GLuint  ownFbo = 0, ownDepth = 0;              // the see-through draws again, depth only (BeginSeeThroughDepth)
     bool    ownOk = false;                         // (its framebuffer complete)
-    GLuint  sampleFbo = 0, sampleDepth = 0;        // that depth, downsampled, to read back
-    int     samplePacking = -1;                    // the depth format it was made in (DepthFormatOf's)
+    GLuint  sampleFbo = 0, sampleDepth = 0;        // that depth, downsampled, to read back (a colour texture: see FillTerrainFromDepth)
     bool    sampleFailed = false;                  // reading it back didn't work: tried once
     // That read, without waiting for it: into one of these buffers, taken a frame or two later when
     // the GPU has done it (with the view and projection of the frame it was read in).
@@ -4696,26 +4696,20 @@ bool TakeFinishedReads()
 // so they'd write ground metres away from where it is. The read goes into a buffer the GPU fills
 // when it gets there, and is taken a frame or two later: reading it straight away made the game
 // wait for the GPU to finish everything before it, every frame (half the frame rate on some PCs).
+// The samples are drawn into a colour texture (R32F) and that is read, never a depth one: NVIDIA's driver
+// waits for the GPU on any read of a depth format, the buffer or not (1.3-2.6 ms here with the GPU busy,
+// 4-5 ms every third frame on a player's 4080 while streaming; a colour read 0.02 ms, whatever the load).
 bool FillTerrainFromDepth()
 {
     if (g_res.sampleFailed || g_sampleQuiet || !g_frame.haveView || g_res.terrainFbo == 0 ||
         g_res.width <= 0 || g_res.height <= 0)
         return false;
-    // The depth is read in whatever format the depth textures were made in, and remade if that
-    // changed with the window.
-    const DepthFormat made = DepthFormatOf(g_res.depthMode);
-    const int packing = static_cast<int>(made.internal);
-    if (g_res.sampleDepth == 0 || g_res.samplePacking != packing) {
-        if (g_res.sampleDepth)
-            g_gl.DeleteTextures(1, &g_res.sampleDepth);
-        g_res.sampleDepth = NewTexture(static_cast<GLint>(made.internal), kSampleWidth, kSampleHeight, made.format, made.type,
-                                       GL_NEAREST);
+    if (g_res.sampleDepth == 0) {
+        g_res.sampleDepth = NewTexture(kR32f, kSampleWidth, kSampleHeight, kRed, GL_FLOAT, GL_NEAREST);
         if (!g_res.sampleFbo)
             g_gl.GenFramebuffers(1, &g_res.sampleFbo);
         g_gl.BindFramebuffer(kFramebuffer, g_res.sampleFbo);
-        g_gl.FramebufferTexture2D(kFramebuffer, made.packed ? kDepthStencilAttachment : kDepthAttachment,
-                                  GL_TEXTURE_2D, g_res.sampleDepth, 0);
-        g_res.samplePacking = packing;
+        g_gl.FramebufferTexture2D(kFramebuffer, kColorAttachment0, GL_TEXTURE_2D, g_res.sampleDepth, 0);
         if (!g_res.sampleDepth || g_gl.CheckFramebufferStatus(kFramebuffer) != kFramebufferComplete) {
             g_res.sampleFailed = true;
             Log("postfx: the ground can't be read from what the game drew of the terrain");
@@ -4757,19 +4751,22 @@ bool FillTerrainFromDepth()
         }
     }
     if (!later || slot) {
-        g_gl.BindFramebuffer(kReadFramebuffer, g_res.terrainFbo);
         if (checking)
             DrainErrors();  // the read below is checked: nothing of its own counted beforehand
-        g_gl.BindFramebuffer(kDrawFramebuffer, g_res.sampleFbo);
-        g_gl.BlitFramebuffer(0, 0, g_res.width, g_res.height, 0, 0, kSampleWidth, kSampleHeight,
-                             GL_DEPTH_BUFFER_BIT, GL_NEAREST);
-        g_gl.BindFramebuffer(kReadFramebuffer, g_res.sampleFbo);
+        Program& p = g_res.programs[kGroundRead];
+        g_gl.UseProgram(p.id);
+        Bind(p, "u_depth", 0, g_res.terrainDepth);
+        g_gl.Uniform2f(p["u_step"], static_cast<float>(g_res.width) / kSampleWidth, static_cast<float>(g_res.height) / kSampleHeight);
+        g_gl.BindFramebuffer(kFramebuffer, g_res.sampleFbo);
+        g_gl.Viewport(0, 0, kSampleWidth, kSampleHeight);
+        g_gl.BindVertexArray(g_res.vao);
+        g_gl.DrawArrays(GL_TRIANGLES, 0, 3);
         if (slot) {
             g_gl.BindBuffer(kPixelPackBuffer, slot->buffer);
-            g_gl.ReadPixels(0, 0, kSampleWidth, kSampleHeight, GL_DEPTH_COMPONENT, GL_FLOAT, nullptr);
+            g_gl.ReadPixels(0, 0, kSampleWidth, kSampleHeight, kRed, GL_FLOAT, nullptr);
         } else {
             g_gl.BindBuffer(kPixelPackBuffer, 0);
-            g_gl.ReadPixels(0, 0, kSampleWidth, kSampleHeight, GL_DEPTH_COMPONENT, GL_FLOAT, g_sample.data());
+            g_gl.ReadPixels(0, 0, kSampleWidth, kSampleHeight, kRed, GL_FLOAT, g_sample.data());
         }
         if (checking && g_gl.GetError() != GL_NO_ERROR) {
             g_gl.BindBuffer(kPixelPackBuffer, packBuffer);
@@ -9619,8 +9616,10 @@ struct PanState {
     double   fade = 0.0;           // 0..1
     Vec3     move, turn;           // the shot (world): the camera's movement, its turning (radians), a second of the shutter
     unsigned eyeFrame = ~0u;
+    double   closest = 1e9;        // m from the camera to the nearest rider riding
 };
 PanState g_pan;
+bool g_panFollow = false, g_panHold = false;  // (FollowWatchedRider)
 constexpr double kPanShutter = 1.0 / 15.0;  // s the shutter's open at 100% (half of it: a 1/30 s pan, the clip's)
 constexpr double kPanLost    = 0.8;         // s out of sight and a rider's no longer in the shot
 constexpr double kPanMoving  = 2.0;         // m/s: slower, it stands (a flagger: drawn as riders are, and many at some tracks)
@@ -9629,7 +9628,8 @@ constexpr double kPanTau     = 0.12;        // s the speeds are smoothed over
 void PanFrame(const Config& cfg)
 {
     PanState& s = g_pan;
-    if (!cfg.shaders || cfg.panBlur <= 0.0) {
+    const bool blur = cfg.shaders && cfg.panBlur > 0.0;
+    if (!blur && !g_panFollow) {
         if (s.last >= 0.0)
             s = PanState{};
         return;
@@ -9637,7 +9637,7 @@ void PanFrame(const Config& cfg)
     const double now = Seconds(), dt = s.last >= 0.0 ? Clamp(now - s.last, 0.0, 0.25) : 0.0;
     s.last = now;
     static const bool pretend = GetEnvironmentVariableA("MXCAM_TEST_PAN_WATCHING", nullptr, 0) > 0;  // (tests: as if watching)
-    const bool watching = pretend || replay::Watching() || replay::PlayingDemo() || replay::Spectating() || replay::Current() != replay::Mode::Off;
+    const bool watching = pretend || g_panFollow || replay::Watching() || replay::PlayingDemo() || replay::Spectating() || replay::Current() != replay::Mode::Off;
     if (!g_frame.haveView || (!watching && !cfg.panBlurRiding)) {
         s.riders.clear();
         s.subject = s.other = -1;
@@ -9654,23 +9654,33 @@ void PanFrame(const Config& cfg)
     const double step = s.waited < 0.3 ? s.waited : dt;
     std::vector<int> matched(g_lastRiderHips.size(), -1);
     bool moved = s.riders.empty();
-    for (size_t i = 0; i < g_lastRiderHips.size(); ++i) {
-        double nearest = 3.0 * u;
-        for (size_t k = 0; k < s.riders.size(); ++k) {
-            const PanRider& r = s.riders[k];
-            if (r.here)
+    // (The nearest pairs first; those drawn last frame before any out of sight, long gone ones last. A rider going by the
+    // very spot they'd been lost at - the same stretch played again and again - was taken for that one: the shot stayed with
+    // the one who wasn't there, and the rider was blurred.)
+    for (int round = 0; round < 3; ++round) {
+        struct Pair { double off; int i, k; };
+        std::vector<Pair> pairs;
+        for (size_t i = 0; i < g_lastRiderHips.size(); ++i) {
+            if (matched[i] >= 0)
                 continue;
-            const double d = (r.moves > 2 ? 1.0 * u : 0.0) +  // (how fast they go is known: within 2 m)
-                             std::fmin(Length(g_lastRiderHips[i] - r.at),
-                                       Length(g_lastRiderHips[i] - (r.at + r.velocity * (r.lost <= kPanLost ? step + r.lost : 0.0))));
-            if (d < (r.lost > kPanLost ? std::fmin(nearest, 1.5 * u) : nearest)) {
-                nearest = d;
-                matched[i] = static_cast<int>(k);
+            for (size_t k = 0; k < s.riders.size(); ++k) {
+                const PanRider& r = s.riders[k];
+                if (r.here || round != (r.lost <= 0.0 ? 0 : r.lost <= kPanLost ? 1 : 2))
+                    continue;
+                const double off = std::fmin(Length(g_lastRiderHips[i] - r.at),
+                                             round == 2 ? 1e9 : Length(g_lastRiderHips[i] - (r.at + r.velocity * (step + r.lost))));
+                if (off < (round == 2 ? 0.5 : r.moves > 2 ? 2.0 : 3.0) * u)  // (how fast they go is known: within 2 m)
+                    pairs.push_back({ off, static_cast<int>(i), static_cast<int>(k) });
             }
         }
-        if (matched[i] >= 0) {
-            s.riders[static_cast<size_t>(matched[i])].here = true;
-            moved = moved || Length(g_lastRiderHips[i] - s.riders[static_cast<size_t>(matched[i])].at) > 1e-3 * u;
+        std::sort(pairs.begin(), pairs.end(), [](const Pair& a, const Pair& b) { return a.off < b.off; });
+        for (const Pair& p : pairs) {
+            PanRider& r = s.riders[static_cast<size_t>(p.k)];
+            if (matched[static_cast<size_t>(p.i)] >= 0 || r.here)
+                continue;
+            matched[static_cast<size_t>(p.i)] = p.k;
+            r.here = true;
+            moved = moved || Length(g_lastRiderHips[static_cast<size_t>(p.i)] - r.at) > 1e-3 * u;
         }
     }
     const Vec3 camera = CameraPosition(g_frame.rendered);
@@ -9730,7 +9740,7 @@ void PanFrame(const Config& cfg)
     for (size_t k = s.riders.size(); k-- > 0;) {
         if (s.riders[k].lost <= kPanLost)
             continue;
-        if (s.riders[k].lost < 30.0 && s.riders.size() < 48) {  // (kept a while, out of the shot)
+        if (s.riders[k].lost < 30.0 && s.riders.size() < 48 && s.waited > 0.0) {  // (paused: kept a while, out of the shot - played on, they've gone)
             for (int* which : { &s.subject, &s.other })
                 if (*which == static_cast<int>(k))
                     *which = -1;
@@ -9750,7 +9760,7 @@ void PanFrame(const Config& cfg)
         int found = -1;
         for (size_t k = 0; k < s.riders.size(); ++k) {
             const double d = Length(s.riders[k].at - Vec3{ at[0], at[1], at[2] });
-            if (d < nearest && s.riders[k].lost <= kPanLost) {
+            if (d < nearest && s.riders[k].lost <= 0.0) {
                 nearest = d;
                 found = static_cast<int>(k);
             }
@@ -9769,7 +9779,7 @@ void PanFrame(const Config& cfg)
     }
     double best = 1e9;
     for (size_t k = 0; k < s.riders.size(); ++k) {
-        if (s.riders[k].lost > kPanLost)
+        if (s.riders[k].lost > (static_cast<int>(k) == s.subject ? kPanLost : 0.0))
             continue;
         const Vec3 e = TransformPoint(g_frame.rendered, s.riders[k].at);
         const double metres = Length(e) / u;
@@ -9789,18 +9799,23 @@ void PanFrame(const Config& cfg)
             pick = static_cast<int>(k);
         }
     }
+    s.closest = closest;
     if (pick < 0 && !sure)
         pick = s.subject;  // (out of sight, or stopped: theirs till another rides into the picture)
+    if (g_panHold && s.subject >= 0 && s.riders[static_cast<size_t>(s.subject)].lost <= 0.05)
+        pick = s.subject;  // (in the middle of a trick)
     if (pick != s.subject) {
         s.otherFor = pick == s.other ? s.otherFor + dt : 0.0;
         s.other = pick;
-        if (s.subject < 0 || sure || s.otherFor > 0.35) {
+        // (Theirs not in the picture any more: at once, near enough - wound back or on, it's the same rider.)
+        const bool gone = s.subject >= 0 && pick >= 0 && s.riders[static_cast<size_t>(s.subject)].lost > 0.05 && s.riders[static_cast<size_t>(pick)].here;
+        if (s.subject < 0 || sure || gone || s.otherFor > 0.35) {
             s.subject = pick;
             if (pick >= 0) {
                 static int told = 0;
-                if (told < 20) {
+                if (told < 60) {
                     ++told;
-                    Log("postfx: panning blur: following the rider %.1f m from the camera (%zu in sight, %s)",
+                    Log("postfx: following the rider %.1f m from the camera (%zu in sight, %s)",
                         Length(s.riders[static_cast<size_t>(pick)].at - camera) / u, s.riders.size(),
                         !watching ? "riding" : sure ? "the replay camera's" : "nearest the middle");
                 }
@@ -9812,7 +9827,7 @@ void PanFrame(const Config& cfg)
     }
     // (A camera on a rider - first person, a GoPro - or right up against one: none.)
     const double room = Clamp((closest - 1.2) / 1.0, 0.0, 1.0);
-    const bool ready = s.subject >= 0 && s.cameraMoves >= 4 && s.riders[static_cast<size_t>(s.subject)].moves >= 4 && room > 0.0 &&
+    const bool ready = blur && s.subject >= 0 && s.cameraMoves >= 4 && s.riders[static_cast<size_t>(s.subject)].moves >= 4 && room > 0.0 &&
                        !(replayui::Active() && replayui::Seeking());
     if (ready) {
         // The shot: the camera turned after them. Its own movement only along with theirs, toward them or away:
@@ -9837,6 +9852,12 @@ void PanFrame(const Config& cfg)
         s.turn = s.turn + (turn * longer - s.turn) * ease;
     }
     s.fade = ready ? std::fmin(s.fade + dt / 0.3, room) : std::fmax(s.fade - dt / 0.4, 0.0);
+    // (Theirs not drawn, and another just come into the picture: them, most likely, somewhere else - nothing streaks till
+    // that's known. With no mask of their own they'd be streaked along with the rest.)
+    if (s.subject < 0 || s.riders[static_cast<size_t>(s.subject)].lost > 0.0)
+        for (const PanRider& r : s.riders)
+            if (r.here && r.moves < 4)
+                s.fade = 0.0;
 }
 
 // The pass: the scene streaked, the rider kept. False: nothing to do (and nothing done).
@@ -10289,7 +10310,57 @@ bool PanSubjectNear(const float eye[3])
     if (own > reach)
         return false;
     for (const PanRider& r : g_pan.riders)
-        if (r.lost <= kPanLost && Moving(r) && Length(at - r.inEye) < own)  // (not a flagger they ride past)
+        if (r.lost <= 0.0 && Moving(r) && Length(at - r.inEye) < own)  // (not a flagger they ride past)
+            return false;
+    return true;
+}
+
+void FollowWatchedRider(bool wanted, bool hold)
+{
+    g_panFollow = wanted;
+    g_panHold = wanted && hold;
+}
+
+double RidersStoodStill() { return g_pan.waited; }
+
+bool WatchedRiderVelocity(double world[3])
+{
+    if (g_pan.subject < 0 || (g_pan.closest < 0.9 && !g_panHold))
+        return false;
+    const PanRider& r = g_pan.riders[static_cast<size_t>(g_pan.subject)];
+    if (r.lost > kPanLost)
+        return false;
+    const double rate = replayui::Active() ? Clamp(replayui::Speed(), 0.1, 8.0) : 1.0;
+    world[0] = r.velocity.x / rate;
+    world[1] = r.velocity.y / rate;
+    world[2] = r.velocity.z / rate;
+    return true;
+}
+
+bool IsWatchedRider(const float* centres, const float* positions, int bones)
+{
+    if (g_pan.subject < 0 || (g_pan.closest < 0.9 && !g_panHold))  // (a camera on them, or in their head)
+        return false;
+    // (The hips: the lowest bone on the midline, as NoteRiderPoint has them.)
+    double halfSpan = 0;
+    for (int b = 0; b < bones; ++b)
+        halfSpan = std::fmax(halfSpan, std::fabs(double(centres[b * 3])));
+    int hips = -1;
+    for (int b = 0; b < bones; ++b)
+        if (std::fabs(centres[b * 3]) <= 0.05 * halfSpan && (hips < 0 || centres[b * 3 + 1] < centres[hips * 3 + 1]))
+            hips = b;
+    if (hips < 0)
+        return false;
+    const Vec3 at{ positions[hips * 3], positions[hips * 3 + 1], positions[hips * 3 + 2] };
+    const auto Off = [&](const PanRider& r) {  // (where they were last frame, or would be by now)
+        return std::fmin(Length(at - r.at), Length(at - (r.at + r.velocity * g_pan.lastStep)));
+    };
+    const PanRider& theirs = g_pan.riders[static_cast<size_t>(g_pan.subject)];
+    const double own = Off(theirs);
+    if (theirs.lost > kPanLost || own > 1.0 * g_unitsPerMetre)
+        return false;
+    for (const PanRider& r : g_pan.riders)
+        if (&r != &theirs && r.lost <= 0.0 && Off(r) < own)
             return false;
     return true;
 }

@@ -2593,7 +2593,8 @@ const RowDef kRows[] = {
         .Help("Experimental. Hold the trick's button in the air and your rider grabs the back of the seat and "
               "swings out behind the bike; let go and it comes back. It comes back by itself before you land, and only starts "
               "with enough air for it. Only a picture: the bike rides just the same, and only you see it. In "
-              "3rd person, with the First person mod off. Pick the button below."),
+              "3rd person, with the First person mod off. In a replay the rider being filmed does it, in the free "
+              "camera and keyframes too (not on the GoPro cameras). Pick the button below."),
     PadRow(kTabExperimental, nullptr,           "Superman button", &Config::trickControl).Child()
         .Help("Hold it in the air for the superman. Click it, then press any button, trigger or paddle on your "
               "controller, or push a stick the way you want. Backspace clears it, Esc cancels. Pick one the game "
@@ -2605,7 +2606,8 @@ const RowDef kRows[] = {
         .Help("Experimental. Hold the nac-nac's button in the air and your rider swings a leg over the back of the bike, hangs "
               "off the side, the chest open and the head turned out to the side; let go and it swings back. Whipping left it's the right leg, whipping "
               "right the left one; going straight, one and then the other. It comes back by itself before you land, and only starts with enough air for it. Only a picture: the "
-              "bike rides just the same, and only you see it. In 3rd person, with the First person mod off. Pick the button below."),
+              "bike rides just the same, and only you see it. In 3rd person, with the First person mod off. In a replay the rider being filmed does it, "
+              "in the free camera and keyframes too (not on the GoPro cameras). Pick the button below."),
     PadRow(kTabExperimental, nullptr,           "Nac-nac button", &Config::nacControl).Child()
         .Help("Hold it in the air for the nac-nac. Click it, then press any button, trigger or paddle on your "
               "controller, or push a stick the way you want. Backspace clears it, Esc cancels. Pick one the game "
@@ -2616,7 +2618,8 @@ const RowDef kRows[] = {
     Toggle(kTabExperimental, nullptr,           "Goggle tear-off", &Config::tearOff)
         .Help("Experimental. Press the tear-off button and your rider reaches up with the left hand, pulls a "
               "tear-off off the goggles and throws it away. On the ground or in the air, in 1st and 3rd person. "
-              "Only a picture: the bike rides just the same, and only you see it. Pick the button below."),
+              "Only a picture: the bike rides just the same, and only you see it. In a replay the rider being "
+              "filmed does it, seen from outside (not on the GoPro cameras). Pick the button below."),
     PadRow(kTabExperimental, nullptr,           "Tear-off button", &Config::tearOffControl).Child()
         .Help("Press it once for a tear-off. Click it, then press any button, trigger or paddle on your "
               "controller, or push a stick the way you want. Backspace clears it, Esc cancels. Pick one the game "

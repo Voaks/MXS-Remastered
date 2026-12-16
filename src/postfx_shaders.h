@@ -3470,6 +3470,16 @@ void main()
 }
 )GLSL";
 
+// ---- The ground read back (postfx.cpp: FillTerrainFromDepth) -----------------------------------
+constexpr const char* kGroundRead = R"GLSL(
+// The terrain's depth at the middle of each sample's share of the window, for FillTerrainFromDepth.
+uniform sampler2D u_depth;
+uniform vec2 u_step;  // the window's pixels a sample stands for
+// (A sample's middle falls between two pixels: the lower one, as a blit takes.)
+
+void main() { o_color = vec4(texelFetch(u_depth, ivec2(gl_FragCoord.xy * u_step - 0.01), 0).r, 0.0, 0.0, 1.0); }
+)GLSL";
+
 // ---- Panning blur: a slow shutter following a rider (postfx.cpp: PanFrame) --------------------
 // The scene with, in alpha, what each pixel is: 1 the background, 0.7 the background right beside the rider
 // (blurred, but its colour not taken into any streak: the rider's edge is smoothed into it), 0.4 to 0 the rider
